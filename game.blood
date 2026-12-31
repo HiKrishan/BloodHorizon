@@ -15,6 +15,35 @@ pub const SCR_TABLE: u8 = 3
 pub const SCR_FURNACE: u8 = 4
 pub const SCR_DEATH: u8 = 5
 pub const SCR_SETTINGS: u8 = 6
+pub const SCR_CREATIVE: u8 = 7
+pub const SCR_STATS: u8 = 8
+
+pub const GM_SURVIVAL: u8 = 0
+pub const GM_CREATIVE: u8 = 1
+pub const GM_SPECTATOR: u8 = 2
+
+pub const DIFF_PEACEFUL: u8 = 0
+pub const DIFF_EASY: u8 = 1
+pub const DIFF_NORMAL: u8 = 2
+pub const DIFF_HARD: u8 = 3
+
+pub struct Stats {
+    pub mined: u64
+    pub placed: u64
+    pub kills: u64
+    pub deaths: u64
+    pub crafted: u64
+    pub walk: f64
+    pub play: f64
+}
+
+pub fn stats_new() -> Stats {
+    Stats { mined: 0u64, placed: 0u64, kills: 0u64, deaths: 0u64, crafted: 0u64, walk: 0.0, play: 0.0 }
+}
+
+pub fn diff_dmg_mul(d: u8) -> f32 {
+    if d == DIFF_PEACEFUL { 0.0f32 } else if d == DIFF_EASY { 0.6f32 } else if d == DIFF_HARD { 1.5f32 } else { 1.0f32 }
+}
 
 // virtual item slot ids used by container clicks
 pub const VSLOT_FURNACE_IN: i32 = 60
@@ -39,6 +68,26 @@ pub struct Game {
     pub world_name: str
     pub world_disp: str
     pub username: str
+    pub gamemode: u8
+    pub difficulty: u8
+    pub hardcore: bool
+    pub hardcore_dead: bool
+    pub flying: bool
+    pub space_tap: u64
+    pub weather: u8
+    pub weather_t: f32
+    pub lightning_t: f32
+    pub chat_open: bool
+    pub chat_text: str
+    pub chat_lines: Vec<str>
+    pub chat_colors: Vec<u8>
+    pub chat_times: Vec<f32>
+    pub stats: Stats
+    pub create_gamemode: u8
+    pub create_hardcore: bool
+    pub creative_page: i32
+    pub creative_search: str
+    pub creative_focus: bool
     // player
     pub px: f32
     pub py: f32
@@ -216,6 +265,12 @@ pub fn game_new(move reg: Registry, move gfx: Gfx, move audio: Audio, move root:
         w: world_new(0u64, reg),
         has_world: false,
         world_name: "", world_disp: "", username: "Player".clone(),
+        gamemode: GM_SURVIVAL, difficulty: DIFF_NORMAL, hardcore: false, hardcore_dead: false,
+        flying: false, space_tap: 0u64, weather: 0u8, weather_t: 600.0f32, lightning_t: 0.0f32,
+        chat_open: false, chat_text: "", chat_lines: Vec.new<str>(), chat_colors: Vec.new<u8>(), chat_times: Vec.new<f32>(),
+        stats: stats_new(),
+        create_gamemode: GM_SURVIVAL, create_hardcore: false,
+        creative_page: 0i32, creative_search: "", creative_focus: true,
         px: 0.5f32, py: 80.0f32, pz: 0.5f32,
         vx: 0.0f32, vy: 0.0f32, vz: 0.0f32,
         yaw: 0.0f32, pitch: 0.0f32,

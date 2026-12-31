@@ -1,0 +1,478 @@
+// chat.blood - chat overlay, typed input and the command system (/help, /gamemode, /give, ...).
+namespace bloodhorizon
+
+// colour ids for chat lines
+pub const CC_WHITE: u8 = 0
+pub const CC_YELLOW: u8 = 1
+pub const CC_RED: u8 = 2
+pub const CC_GRAY: u8 = 3
+pub const CC_GREEN: u8 = 4
+pub const CC_AQUA: u8 = 5
+pub const CC_GOLD: u8 = 6
+
+fn chat_rgb(c: u8) -> (f32, f32, f32) {
+    if c == CC_YELLOW { return (1.0f32, 0.95f32, 0.35f32) }
+    if c == CC_RED { return (1.0f32, 0.38f32, 0.36f32) }
+    if c == CC_GRAY { return (0.64f32, 0.64f32, 0.64f32) }
+    if c == CC_GREEN { return (0.45f32, 0.95f32, 0.45f32) }
+    if c == CC_AQUA { return (0.45f32, 0.9f32, 1.0f32) }
+    if c == CC_GOLD { return (1.0f32, 0.72f32, 0.25f32) }
+    (1.0f32, 1.0f32, 1.0f32)
+}
+
+pub fn chat_push(mut g: Game, text: str, color: u8) {
+    g.chat_lines.push(text.clone())
+    g.chat_colors.push(color)
+    g.chat_times.push(10.0f32)
+    if g.chat_lines.len() > 100u64 {
+        let _ = vec_swap_remove(mut g.chat_lines, 0u64)
+        let _ = vec_swap_remove(mut g.chat_colors, 0u64)
+        let _ = vec_swap_remove(mut g.chat_times, 0u64)
+    }
+}
+
+pub fn chat_tick(mut g: Game, dt: f32) {
+    let n = g.chat_times.len()
+    let i: u64 = 0u64
+    while i < n && i < g.chat_times.len() {
+        if g.chat_times[i] > 0.0f32 {
+            g.chat_times[i] = g.chat_times[i] - dt
+            if g.chat_times[i] < 0.0f32 { g.chat_times[i] = 0.0f32 }
+        }
+        i = i + 1u64
+    }
+}
+
+pub fn chat_begin(mut g: Game, prefill: str) {
+    g.chat_open = true
+    g.chat_text = prefill.clone()
+    g.mine_active = false
+    g.eating = false
+    g.eat_t = 0.0f32
+}
+
+/// Reads typed keys into the chat buffer while the chat bar is open.
+pub fn chat_input(mut g: Game) {
+    let typed = typed_bytes(g)
+    if typed.len() == 0u64 { return }
+    let mut_s = g.chat_text.clone()
+    let i: u64 = 0u64
+    while i < typed.len() {
+        let c = typed[i]
+        if c == 8u8 {
+            if mut_s.len() > 0u64 { mut_s = mut_s[0u64..mut_s.len() - 1u64].clone() }
+        } else if c == 127u8 {
+            mut_s = "".clone()
+        } else if c != 9u8 && mut_s.len() < 220u64 {
+            mut_s = str_push_byte(mut_s, c)
+        }
+        i = i + 1u64
+    }
+    g.chat_text = mut_s
+}
+
+/// Tokenizes on spaces; empty tokens dropped.
+fn chat_tokens(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let b: [u8] = s
+    let cur = std.bytes.Bytes.with_capacity(16u64)
+    let i: u64 = 0u64
+    while i < b.len() {
+        let c = b[i]
+        if c == 32u8 || c == 9u8 {
+            if cur.len() > 0u64 {
+                out.push(cur.to_str() ?? "")
+                cur.clear()
+            }
+        } else {
+            cur.push_byte(c)
+        }
+        i = i + 1u64
+    }
+    if cur.len() > 0u64 { out.push(cur.to_str() ?? "") }
+    out
+}
+
+fn parse_f32_tok(s: str) -> f32 {
+    (std.num.parse_f64(s) ?? 999999.0f64).to_f32()
+}
+
+fn resolve_mob(name: str) -> i32 {
+    let n = lower_ascii(name)
+    if n == "zombie" { return MOB_ZOMBIE.to_i32() }
+    if n == "skeleton" { return MOB_SKELETON.to_i32() }
+    if n == "creeper" { return MOB_CREEPER.to_i32() }
+    if n == "spider" { return MOB_SPIDER.to_i32() }
+    if n == "pig" { return MOB_PIG.to_i32() }
+    if n == "cow" { return MOB_COW.to_i32() }
+    if n == "sheep" { return MOB_SHEEP.to_i32() }
+    if n == "chicken" { return MOB_CHICKEN.to_i32() }
+    -1i32
+}
+
+/// Resolves an item id by exact name, block name, or unique substring. 0 = not found.
+pub fn resolve_item(reg: Registry, name: str) -> u16 {
+    let mut_n = lower_ascii(name)
+    if mut_n.starts_with("minecraft:") { mut_n = mut_n[10u64..mut_n.len()].clone() }
+    if mut_n.len() == 0u64 { return 0u16 }
+    if reg.item_ids.lookup(mut_n) is .Some(v) { return v }
+    if reg.block_ids.lookup(mut_n) is .Some(b) {
+        let it = reg.blocks[b.to_u64()].item
+        if it != 65535u16 { return it }
+    }
+    let i: u64 = 0u64
+    while i < reg.items.len() {
+        let nm = lower_ascii(reg.items[i].name)
+        if nm == mut_n { return i.to_u16() }
+        i = i + 1u64
+    }
+    let j: u64 = 0u64
+    while j < reg.items.len() {
+        let nm = lower_ascii(reg.items[j].name)
+        if str_has(nm, mut_n) { return j.to_u16() }
+        j = j + 1u64
+    }
+    0u16
+}
+
+fn resolve_block(reg: Registry, name: str) -> u16 {
+    let mut_n = lower_ascii(name)
+    if mut_n.starts_with("minecraft:") { mut_n = mut_n[10u64..mut_n.len()].clone() }
+    if mut_n.len() == 0u64 { return 0u16 }
+    if reg.block_ids.lookup(mut_n) is .Some(v) { return v }
+    let j: u64 = 0u64
+    while j < reg.blocks.len() {
+        let nm = lower_ascii(reg.blocks[j].name)
+        if str_has(nm, mut_n) { return j.to_u16() }
+        j = j + 1u64
+    }
+    0u16
+}
+
+fn mode_name(m: u8) -> str {
+    if m == GM_CREATIVE { return "Creative Mode" }
+    if m == GM_SPECTATOR { return "Spectator Mode" }
+    "Survival Mode"
+}
+
+pub fn mode_name_short(m: u8) -> str {
+    if m == GM_CREATIVE { return "Creative" }
+    if m == GM_SPECTATOR { return "Spectator" }
+    "Survival"
+}
+
+pub fn diff_name(d: u8) -> str {
+    if d == DIFF_PEACEFUL { return "Peaceful" }
+    if d == DIFF_EASY { return "Easy" }
+    if d == DIFF_HARD { return "Hard" }
+    "Normal"
+}
+
+pub fn set_gamemode(mut g: Game, m: u8, announce: bool) {
+    let old = g.gamemode
+    g.gamemode = m
+    if m == GM_SPECTATOR {
+        g.flying = true
+        g.vy = 0.0f32
+    } else if m == GM_SURVIVAL {
+        g.flying = false
+    } else if m == GM_CREATIVE && old == GM_SPECTATOR {
+        g.flying = false
+    }
+    if m != GM_SPECTATOR && m != GM_CREATIVE { g.flying = false }
+    if m == GM_SURVIVAL { g.screen = if g.screen == SCR_CREATIVE { SCR_NONE } else { g.screen } }
+    if announce { chat_push(mut g, "Set own game mode to ${mode_name(m)}", CC_WHITE) }
+}
+
+pub fn set_difficulty(mut g: Game, d: u8) {
+    g.difficulty = d
+    chat_push(mut g, "The difficulty has been set to ${diff_name(d)}", CC_WHITE)
+}
+
+fn cmd_time(mut g: Game, args: Vec<str>) {
+    if args.len() < 2u64 {
+        chat_push(mut g, "Usage: /time set <day|noon|night|midnight|ticks> | /time add <ticks>", CC_RED)
+        return
+    }
+    let sub = lower_ascii(args[0u64])
+    let val = lower_ascii(args[1u64])
+    if sub == "set" {
+        let t: f64 = if val == "day" || val == "sunrise" { 1000.0 } else if val == "noon" { 6000.0 } else if val == "sunset" { 12000.0 } else if val == "night" { 13000.0 } else if val == "midnight" { 18000.0 } else { (std.num.parse_f64(val) ?? -1.0) }
+        if t < 0.0 {
+            chat_push(mut g, "Invalid time: ${args[1u64]}", CC_RED)
+            return
+        }
+        let day = (g.time_ticks / 24000.0).to_i64()
+        g.time_ticks = day.to_f64() * 24000.0 + t
+        g.day_light = sky_brightness(g.time_ticks)
+        chat_push(mut g, "Set the time to ${t.to_i64()}", CC_WHITE)
+    } else if sub == "add" {
+        let t = std.num.parse_f64(val) ?? -1.0
+        if t < 0.0 { chat_push(mut g, "Invalid time: ${args[1u64]}", CC_RED); return }
+        g.time_ticks = g.time_ticks + t
+        g.day_light = sky_brightness(g.time_ticks)
+        chat_push(mut g, "Added ${t.to_i64()} to the time", CC_WHITE)
+    } else if sub == "query" {
+        let tod = (g.time_ticks % 24000.0).to_i32()
+        chat_push(mut g, "The time is ${tod}", CC_WHITE)
+    } else {
+        chat_push(mut g, "Usage: /time set <day|noon|night|midnight|ticks> | /time add <ticks>", CC_RED)
+    }
+}
+
+fn cmd_give(mut g: Game, args: Vec<str>) {
+    if args.len() < 1u64 {
+        chat_push(mut g, "Usage: /give <item> [count]", CC_RED)
+        return
+    }
+    let item = resolve_item(g.reg, args[0u64])
+    if item == 0u16 {
+        chat_push(mut g, "Unknown item: ${args[0u64]}", CC_RED)
+        return
+    }
+    let mut_count: i32 = 1i32
+    if args.len() >= 2u64 { mut_count = clamp_i32((std.num.parse_i64(args[1u64]) ?? 1i64).to_i32(), 1i32, 6400i32) }
+    let ms = g.reg.items[item.to_u64()].max_stack.to_u16()
+    let maxs: u16 = if ms == 0u16 { 64u16 } else { ms }
+    let left = mut_count
+    while left > 0i32 {
+        let take = if left > maxs.to_i32() { maxs.to_i32() } else { left }
+        let rem = inv_add(mut g.inv, g.reg, stack_new(item, take.to_u16()))
+        if rem.count > 0u16 { drop_item(mut g, g.px, g.py + 1.2f32, g.pz, rem, 0.0f32, 1.0f32, 0.0f32) }
+        left = left - take
+    }
+    chat_push(mut g, "Gave ${mut_count} [${item_display(g, item)}] to ${g.username}", CC_WHITE)
+}
+
+fn cmd_tp(mut g: Game, args: Vec<str>) {
+    if args.len() < 3u64 {
+        chat_push(mut g, "Usage: /tp <x> <y> <z>", CC_RED)
+        return
+    }
+    let x = parse_f32_tok(args[0u64])
+    let y = parse_f32_tok(args[1u64])
+    let z = parse_f32_tok(args[2u64])
+    if x > 900000.0f32 || y > 900000.0f32 || z > 900000.0f32 || y < -100.0f32 {
+        chat_push(mut g, "Invalid position", CC_RED)
+        return
+    }
+    g.px = x; g.py = y; g.pz = z
+    g.vx = 0.0f32; g.vy = 0.0f32; g.vz = 0.0f32
+    g.fall_start_y = y
+    g.last_chunk_cx = 999999i32
+    g.last_chunk_cz = 999999i32
+    chat_push(mut g, "Teleported ${g.username} to ${fmt_f32_1(x)}, ${fmt_f32_1(y)}, ${fmt_f32_1(z)}", CC_WHITE)
+}
+
+fn cmd_weather(mut g: Game, args: Vec<str>) {
+    if args.len() < 1u64 {
+        chat_push(mut g, "Usage: /weather <clear|rain|thunder> [seconds]", CC_RED)
+        return
+    }
+    let kind = lower_ascii(args[0u64])
+    let w: u8 = if kind == "clear" { 0u8 } else if kind == "rain" { 1u8 } else if kind == "thunder" { 2u8 } else {
+        chat_push(mut g, "Usage: /weather <clear|rain|thunder> [seconds]", CC_RED)
+        return
+    }
+    let mut_dur: i32 = 600i32
+    if args.len() >= 2u64 { mut_dur = clamp_i32((std.num.parse_i64(args[1u64]) ?? 600i64).to_i32(), 1i32, 1000000i32) }
+    g.weather = w
+    g.weather_t = mut_dur.to_f32()
+    if w == 0u8 {
+        chat_push(mut g, "Setting weather to clear", CC_WHITE)
+    } else if w == 1u8 {
+        chat_push(mut g, "Changing weather to rain for ${mut_dur} seconds", CC_WHITE)
+    } else {
+        chat_push(mut g, "Changing weather to thunder for ${mut_dur} seconds", CC_WHITE)
+    }
+}
+
+fn cmd_summon(mut g: Game, args: Vec<str>) {
+    if args.len() < 1u64 {
+        chat_push(mut g, "Usage: /summon <zombie|skeleton|creeper|spider|pig|cow|sheep|chicken> [count]", CC_RED)
+        return
+    }
+    let mk = resolve_mob(args[0u64])
+    if mk < 0i32 {
+        chat_push(mut g, "Unknown mob: ${args[0u64]}", CC_RED)
+        return
+    }
+    let mut_count: i32 = 1i32
+    if args.len() >= 2u64 { mut_count = clamp_i32((std.num.parse_i64(args[1u64]) ?? 1i64).to_i32(), 1i32, 20i32) }
+    let d = view_dir(g.yaw, 0.0f32)
+    let i: i32 = 0i32
+    while i < mut_count {
+        let off = (i.to_f32() - (mut_count - 1i32).to_f32() * 0.5f32) * 1.1f32
+        let sx = g.px + d.0 * 3.5f32 - d.2 * off
+        let sz = g.pz + d.2 * 3.5f32 + d.0 * off
+        let sy = g.py + 0.5f32
+        let m = mob_new(mk.to_u8(), sx, sy, sz)
+        g.mobs.push(m)
+        i = i + 1i32
+    }
+    chat_push(mut g, "Summoned ${mut_count} ${if mut_count == 1i32 { "entity" } else { "entities" }}", CC_WHITE)
+}
+
+/// Executes a command line (without the leading '/'). Returns true if handled.
+pub fn cmd_exec(mut g: Game, line: str) -> bool needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    let toks = chat_tokens(line)
+    if toks.len() == 0u64 { return false }
+    let cmd = lower_ascii(toks[0u64])
+    let args = Vec.new<str>()
+    let i: u64 = 1u64
+    while i < toks.len() {
+        args.push(toks[i].clone())
+        i = i + 1u64
+    }
+    if cmd == "help" {
+        chat_push(mut g, "Commands:", CC_YELLOW)
+        chat_push(mut g, "/gamemode <survival|creative|spectator>  /difficulty <peaceful|easy|normal|hard>", CC_GRAY)
+        chat_push(mut g, "/time set <day|noon|night|midnight|ticks>  /time add <ticks>  /weather <clear|rain|thunder> [s]", CC_GRAY)
+        chat_push(mut g, "/tp <x> <y> <z>  /give <item> [count]  /summon <mob> [count]  /setblock <x> <y> <z> <block>", CC_GRAY)
+        chat_push(mut g, "/seed  /kill  /heal  /clear  /xp <amount>  /spawnpoint  /stats", CC_GRAY)
+        return true
+    }
+    if cmd == "gamemode" || cmd == "gm" {
+        if args.len() < 1u64 { chat_push(mut g, "Usage: /gamemode <survival|creative|spectator>", CC_RED); return true }
+        let a = lower_ascii(args[0u64])
+        if a == "survival" || a == "s" || a == "0" { set_gamemode(mut g, GM_SURVIVAL, true) }
+        else if a == "creative" || a == "c" || a == "1" { set_gamemode(mut g, GM_CREATIVE, true) }
+        else if a == "spectator" || a == "sp" || a == "2" { set_gamemode(mut g, GM_SPECTATOR, true) }
+        else { chat_push(mut g, "Unknown game mode: ${args[0u64]}", CC_RED) }
+        return true
+    }
+    if cmd == "difficulty" {
+        if args.len() < 1u64 { chat_push(mut g, "Usage: /difficulty <peaceful|easy|normal|hard>", CC_RED); return true }
+        let a = lower_ascii(args[0u64])
+        if a == "peaceful" || a == "p" || a == "0" { set_difficulty(mut g, DIFF_PEACEFUL) }
+        else if a == "easy" || a == "e" || a == "1" { set_difficulty(mut g, DIFF_EASY) }
+        else if a == "normal" || a == "n" || a == "2" { set_difficulty(mut g, DIFF_NORMAL) }
+        else if a == "hard" || a == "h" || a == "3" { set_difficulty(mut g, DIFF_HARD) }
+        else { chat_push(mut g, "Unknown difficulty: ${args[0u64]}", CC_RED) }
+        return true
+    }
+    if cmd == "time" { cmd_time(mut g, args); return true }
+    if cmd == "weather" { cmd_weather(mut g, args); return true }
+    if cmd == "give" { cmd_give(mut g, args); return true }
+    if cmd == "tp" || cmd == "teleport" { cmd_tp(mut g, args); return true }
+    if cmd == "summon" { cmd_summon(mut g, args); return true }
+    if cmd == "seed" {
+        chat_push(mut g, "Seed: [${g.w.seed}]", CC_YELLOW)
+        return true
+    }
+    if cmd == "kill" {
+        kill_player(mut g, "died")
+        return true
+    }
+    if cmd == "heal" {
+        g.health = g.max_health
+        g.food = 20.0f32
+        g.saturation = 5.0f32
+        g.air = 15.0f32
+        g.exhaustion = 0.0f32
+        chat_push(mut g, "Healed ${g.username}", CC_GREEN)
+        return true
+    }
+    if cmd == "clear" {
+        let k: i32 = 0i32
+        while k < 36i32 {
+            g.inv.slots[k.to_u64()] = stack_empty()
+            k = k + 1i32
+        }
+        chat_push(mut g, "Cleared the inventory of ${g.username}", CC_WHITE)
+        return true
+    }
+    if cmd == "xp" || cmd == "experience" {
+        if args.len() < 1u64 { chat_push(mut g, "Usage: /xp <amount>", CC_RED); return true }
+        let amt = clamp_f32(parse_f32_tok(args[0u64]), 0.0f32, 100000.0f32)
+        add_xp(mut g, amt)
+        chat_push(mut g, "Gave ${amt.to_i32()} experience to ${g.username}", CC_WHITE)
+        return true
+    }
+    if cmd == "spawnpoint" {
+        g.spawn_x = g.px; g.spawn_y = g.py; g.spawn_z = g.pz
+        chat_push(mut g, "Set spawn point to ${fmt_f32_1(g.px)}, ${fmt_f32_1(g.py)}, ${fmt_f32_1(g.pz)}", CC_WHITE)
+        return true
+    }
+    if cmd == "setblock" {
+        if args.len() < 4u64 { chat_push(mut g, "Usage: /setblock <x> <y> <z> <block>", CC_RED); return true }
+        let x = parse_f32_tok(args[0u64]); let y = parse_f32_tok(args[1u64]); let z = parse_f32_tok(args[2u64])
+        if x > 900000.0f32 || y > 900000.0f32 || z > 900000.0f32 { chat_push(mut g, "Invalid position", CC_RED); return true }
+        let bid = resolve_block(g.reg, args[3u64])
+        if bid == 0u16 && lower_ascii(args[3u64]) != "air" { chat_push(mut g, "Unknown block: ${args[3u64]}", CC_RED); return true }
+        let bx = floor_i32(x); let by = floor_i32(y); let bz = floor_i32(z)
+        world_set_block(mut g.w, g.reg, bx, by, bz, bid, true)
+        chat_push(mut g, "Changed the block at ${bx}, ${by}, ${bz}", CC_WHITE)
+        return true
+    }
+    if cmd == "stats" {
+        chat_push(mut g, "Blocks mined: ${g.stats.mined}  placed: ${g.stats.placed}  mobs killed: ${g.stats.kills}", CC_GRAY)
+        chat_push(mut g, "Deaths: ${g.stats.deaths}  items crafted: ${g.stats.crafted}  distance walked: ${fmt_f32_1(g.stats.walk.to_f32())} m", CC_GRAY)
+        chat_push(mut g, "Play time: ${fmt_mmss(g.stats.play.to_u64())}", CC_GRAY)
+        return true
+    }
+    if cmd == "version" {
+        chat_push(mut g, "BloodHorizon 0.1 - Minecraft Java 26.3 rebuilt in Blood", CC_GREEN)
+        return true
+    }
+    chat_push(mut g, "Unknown command. Try /help", CC_RED)
+    true
+}
+
+/// Submits the current chat input (Enter). Plain text is broadcast; leading '/' runs a command.
+pub fn chat_submit(mut g: Game) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    let t = g.chat_text.trim()
+    g.chat_open = false
+    g.chat_text = ""
+    if t.len() == 0u64 { return }
+    if t.starts_with("/") {
+        let _ = cmd_exec(mut g, t[1u64..t.len()])
+    } else {
+        chat_push(mut g, "<${g.username}> ${t}", CC_WHITE)
+    }
+}
+
+// ---------------------------------------------------------------- drawing
+
+pub fn ui_chat(mut g: Game) needs { OpenGL32 } {
+    let gw = g.gfx.gui_w.to_f32()
+    let gh = g.gfx.gui_h.to_f32()
+    let n = g.chat_lines.len()
+    if n == 0u64 && !g.chat_open { return }
+    // collect the most recent visible lines, newest at the bottom
+    let max_show: u64 = 10u64
+    let shown = Vec.new<u64>()
+    let mut_i = n
+    while mut_i > 0u64 && shown.len() < max_show {
+        mut_i = mut_i - 1u64
+        if g.chat_open || g.chat_times[mut_i] > 0.0f32 { shown.push(mut_i) }
+    }
+    let mut_y = gh - 36.0f32
+    let k: u64 = 0u64
+    while k < shown.len() {
+        let idx = shown[k]
+        let line = g.chat_lines[idx]
+        let fade = clamp_f32(g.chat_times[idx] / 1.5f32, 0.0f32, 1.0f32)
+        let a = if g.chat_open { 1.0f32 } else { fade }
+        let lw = gfx_text_width(g.gfx, line, 1.0f32)
+        let col = chat_rgb(g.chat_colors[idx])
+        gfx_rect(g.gfx, 2.0f32, mut_y - 1.0f32, lw + 6.0f32, 10.0f32, 0.0f32, 0.0f32, 0.0f32, 0.42f32 * a)
+        gfx_text(mut g.gfx, 5.0f32, mut_y, line, 1.0f32, col.0, col.1, col.2, a, true)
+        mut_y = mut_y - 10.0f32
+        k = k + 1u64
+    }
+    if g.chat_open {
+        let iy = gh - 14.0f32
+        gfx_rect(g.gfx, 0.0f32, iy, gw, 14.0f32, 0.0f32, 0.0f32, 0.0f32, 0.62f32)
+        let text = g.chat_text
+        if text.len() == 0u64 {
+            gfx_text(mut g.gfx, 4.0f32, iy + 3.0f32, "Type a message or /command...", 1.0f32, 0.55f32, 0.55f32, 0.55f32, 1.0f32, false)
+        } else {
+            gfx_text(mut g.gfx, 4.0f32, iy + 3.0f32, text, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, false)
+        }
+        if ((g.frame / 20u64) % 2u64) == 0u64 {
+            let cw = gfx_text_width(g.gfx, text, 1.0f32)
+            gfx_text(mut g.gfx, 5.0f32 + cw, iy + 3.0f32, "_", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, false)
+        }
+    }
+}

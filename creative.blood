@@ -1,0 +1,149 @@
+// creative.blood - creative-mode item picker and the statistics screen.
+namespace bloodhorizon
+
+const CREATIVE_COLS: i32 = 9i32
+const CREATIVE_ROWS: i32 = 6i32
+const CREATIVE_PAGE_SIZE: i32 = 54i32
+
+fn creative_filtered(g: Game) -> Vec<u16> {
+    let out = Vec.new<u16>()
+    let q = lower_ascii(g.creative_search.trim())
+    let i: u64 = 1u64
+    while i < g.reg.items.len() {
+        let nm = g.reg.items[i].name
+        if nm.len() > 0u64 {
+            if q.len() == 0u64 || str_has(lower_ascii(nm), q) { out.push(i.to_u16()) }
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+pub fn ui_creative(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena } {
+    // typed search
+    if g.creative_focus {
+        let typed = typed_bytes(g)
+        if typed.len() > 0u64 {
+            let mut_s = g.creative_search.clone()
+            let i: u64 = 0u64
+            while i < typed.len() {
+                let c = typed[i]
+                if c == 8u8 {
+                    if mut_s.len() > 0u64 { mut_s = mut_s[0u64..mut_s.len() - 1u64].clone() }
+                } else if c == 127u8 {
+                    mut_s = "".clone()
+                } else if c != 9u8 && mut_s.len() < 32u64 {
+                    mut_s = str_push_byte(mut_s, c)
+                }
+                i = i + 1u64
+            }
+            if mut_s != g.creative_search {
+                g.creative_search = mut_s
+                g.creative_page = 0i32
+            }
+        }
+    }
+    let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
+    gfx_rect(g.gfx, 0.0f32, 0.0f32, gw, gh, 0.0f32, 0.0f32, 0.0f32, 0.55f32)
+    let items = creative_filtered(g)
+    let total = items.len().to_i32()
+    let pages = if total == 0i32 { 1i32 } else { (total + CREATIVE_PAGE_SIZE - 1i32) / CREATIVE_PAGE_SIZE }
+    if g.creative_page >= pages { g.creative_page = pages - 1i32 }
+    if g.creative_page < 0i32 { g.creative_page = 0i32 }
+
+    let pw = 186.0f32
+    let ph = 196.0f32
+    let px = ((gw - pw) * 0.5f32).to_i32().to_f32()
+    let py = ((gh - ph) * 0.5f32).to_i32().to_f32()
+    ui_nine(mut g, "dialog", px, py, pw, ph)
+    gfx_text(mut g.gfx, px + 8.0f32, py + 7.0f32, "Creative Inventory", 1.0f32, 0.55f32, 0.55f32, 0.55f32, 1.0f32, false)
+    gfx_text_right(mut g.gfx, px + pw - 8.0f32, py + 7.0f32, "${total} items", 1.0f32, 0.45f32, 0.45f32, 0.45f32, 1.0f32, false)
+
+    // search field
+    let sx = px + 8.0f32; let sy = py + 18.0f32; let sw = pw - 16.0f32
+    ui_nine(mut g, "text_field_highlighted", sx, sy, sw, 18.0f32)
+    if g.creative_search.len() == 0u64 {
+        gfx_text(mut g.gfx, sx + 5.0f32, sy + 5.0f32, "Search items...", 1.0f32, 0.6f32, 0.6f32, 0.6f32, 1.0f32, false)
+    } else {
+        gfx_text(mut g.gfx, sx + 5.0f32, sy + 5.0f32, g.creative_search, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, false)
+    }
+    if ((g.frame / 20u64) % 2u64) == 0u64 {
+        let cw = gfx_text_width(g.gfx, g.creative_search, 1.0f32)
+        gfx_text(mut g.gfx, sx + 6.0f32 + cw, sy + 5.0f32, "_", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, false)
+    }
+
+    // grid
+    let gx = px + 8.0f32; let gy = py + 42.0f32
+    let mut_hover: i32 = -1i32
+    let start = g.creative_page * CREATIVE_PAGE_SIZE
+    let r: i32 = 0i32
+    while r < CREATIVE_ROWS {
+        let c: i32 = 0i32
+        while c < CREATIVE_COLS {
+            let k = r * CREATIVE_COLS + c
+            let idx = start + k
+            let cx = gx + c.to_f32() * 19.0f32
+            let cy = gy + r.to_f32() * 19.0f32
+            if idx < total {
+                let hov = in_rect(g, cx, cy, 18.0f32, 18.0f32)
+                if hov { mut_hover = idx }
+                gfx_rect(g.gfx, cx, cy, 18.0f32, 18.0f32, 0.32f32, 0.32f32, 0.34f32, 0.55f32)
+                if hov { gfx_rect(g.gfx, cx, cy, 18.0f32, 18.0f32, 0.9f32, 0.9f32, 0.9f32, 0.22f32) }
+                gfx_draw_item(g.gfx, g.reg, items[idx.to_u64()], cx + 1.0f32, cy + 1.0f32, 16.0f32)
+                if hov && g.lmb_press {
+                    let it = items[idx.to_u64()]
+                    let ms = g.reg.items[it.to_u64()].max_stack
+                    let cnt: u16 = if ms == 0u8 { 64u16 } else { ms.to_u16() }
+                    let rem = inv_add(mut g.inv, g.reg, stack_new(it, cnt))
+                    if rem.count > 0u16 { drop_item(mut g, g.px, g.py + 1.2f32, g.pz, rem, 0.0f32, 1.0f32, 0.0f32) }
+                    play_sfx(mut g, "ui.button.click", 0.5f32)
+                }
+            }
+            c = c + 1i32
+        }
+        r = r + 1i32
+    }
+    if total == 0i32 {
+        gfx_text_centered(mut g.gfx, px + pw * 0.5f32, gy + 52.0f32, "No items match \"${g.creative_search}\"", 1.0f32, 0.8f32, 0.6f32, 0.6f32, 1.0f32, true)
+    }
+
+    // footer: paging + hovered item name
+    let fy = py + 162.0f32
+    if ui_button(mut g, px + 8.0f32, fy, 44.0f32, 18.0f32, "< Prev", g.creative_page > 0i32, g.creative_page > 0i32) {
+        if g.creative_page > 0i32 { g.creative_page = g.creative_page - 1i32 }
+    }
+    if ui_button(mut g, px + pw - 52.0f32, fy, 44.0f32, 18.0f32, "Next >", g.creative_page + 1i32 < pages, g.creative_page + 1i32 < pages) {
+        if g.creative_page + 1i32 < pages { g.creative_page = g.creative_page + 1i32 }
+    }
+    gfx_text_centered(mut g.gfx, px + pw * 0.5f32, fy + 5.0f32, "Page ${g.creative_page + 1i32} / ${pages}", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, false)
+    if mut_hover >= 0i32 && mut_hover < total {
+        let it = items[mut_hover.to_u64()]
+        gfx_text_centered(mut g.gfx, px + pw * 0.5f32, fy + 24.0f32, item_display(g, it), 1.0f32, 1.0f32, 0.95f32, 0.55f32, 1.0f32, true)
+    } else {
+        gfx_text_centered(mut g.gfx, px + pw * 0.5f32, fy + 24.0f32, "Click an item to take a stack", 1.0f32, 0.65f32, 0.65f32, 0.65f32, 1.0f32, false)
+    }
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, py + ph + 8.0f32, "Type to search  |  E or Esc to close", 1.0f32, 0.7f32, 0.7f32, 0.7f32, 1.0f32, true)
+}
+
+pub fn ui_stats(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena } {
+    let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
+    gfx_rect(g.gfx, 0.0f32, 0.0f32, gw, gh, 0.0f32, 0.0f32, 0.0f32, 0.6f32)
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, 20.0f32, "Statistics", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+    let x = gw * 0.5f32 - 100.0f32
+    let mut_y = 48.0f32
+    gfx_text(mut g.gfx, x, mut_y, "World: ${g.world_disp}", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, true); mut_y = mut_y + 14.0f32
+    gfx_text(mut g.gfx, x, mut_y, "Game mode: ${mode_name_short(g.gamemode)}${if g.hardcore { " (Hardcore)" } else { "" }}", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, true); mut_y = mut_y + 14.0f32
+    gfx_text(mut g.gfx, x, mut_y, "Difficulty: ${diff_name(g.difficulty)}", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, true); mut_y = mut_y + 14.0f32
+    gfx_text(mut g.gfx, x, mut_y, "Blocks mined: ${g.stats.mined}", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, true); mut_y = mut_y + 12.0f32
+    gfx_text(mut g.gfx, x, mut_y, "Blocks placed: ${g.stats.placed}", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, true); mut_y = mut_y + 12.0f32
+    gfx_text(mut g.gfx, x, mut_y, "Mobs killed: ${g.stats.kills}", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, true); mut_y = mut_y + 12.0f32
+    gfx_text(mut g.gfx, x, mut_y, "Deaths: ${g.stats.deaths}", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, true); mut_y = mut_y + 12.0f32
+    gfx_text(mut g.gfx, x, mut_y, "Items crafted: ${g.stats.crafted}", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, true); mut_y = mut_y + 12.0f32
+    gfx_text(mut g.gfx, x, mut_y, "Distance walked: ${fmt_f32_1(g.stats.walk.to_f32())} m", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, true); mut_y = mut_y + 12.0f32
+    gfx_text(mut g.gfx, x, mut_y, "Play time: ${fmt_mmss(g.stats.play.to_u64())}", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, true); mut_y = mut_y + 12.0f32
+    gfx_text(mut g.gfx, x, mut_y, "Day: ${(g.time_ticks / 24000.0).to_i32() + 1i32}  |  Seed: ${g.w.seed}", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, true); mut_y = mut_y + 12.0f32
+    gfx_text(mut g.gfx, x, mut_y, "Player: ${g.username}", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, true)
+    if ui_button(mut g, (gw - 160.0f32) * 0.5f32, gh - 32.0f32, 160.0f32, 20.0f32, "Done", true, true) {
+        g.screen = SCR_NONE
+    }
+}

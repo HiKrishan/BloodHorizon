@@ -350,9 +350,59 @@ fn render_target(mut g: Game) needs { OpenGL32 } {
     OpenGL32.gl_enable(GL_ALPHA_TEST)
 }
 
+/// Rain and snow streaks around the camera while the weather is wet.
+fn render_weather(mut g: Game, ex: f32, ey: f32, ez: f32) needs { OpenGL32 } {
+    if g.weather == 0u8 || g.head_in_water { return }
+    let tsec = (g.now % 100000u64).to_f32() * 0.001f32
+    let count: u64 = if g.weather == 2u8 { 460u64 } else { 300u64 }
+    OpenGL32.gl_disable(GL_TEXTURE_2D)
+    OpenGL32.gl_disable(GL_ALPHA_TEST)
+    OpenGL32.gl_disable(GL_FOG)
+    OpenGL32.gl_disable(GL_BLEND)
+    OpenGL32.gl_depth_mask(1u8)
+    OpenGL32.gl_line_width(1.6f32)
+    if g.weather == 2u8 {
+        OpenGL32.gl_color4f(0.72f32, 0.82f32, 1.0f32, 1.0f32)
+    } else {
+        OpenGL32.gl_color4f(0.55f32, 0.66f32, 0.9f32, 1.0f32)
+    }
+    OpenGL32.gl_begin(GL_LINES)
+    let i: u64 = 0u64
+    while i < count {
+        let h1 = hash3d(i.to_i32(), 11i32, 7i32, 0x51ED270Bu64)
+        let h2 = hash3d(i.to_i32(), 23i32, 3i32, 0x9E3779B9u64)
+        let h3 = hash3d(i.to_i32(), 5i32, 29i32, 0xC2B2AE35u64)
+        let rx = ((h1 & 0xFFFFu64).to_f32() / 65535.0f32 - 0.5f32) * 30.0f32
+        let rz = ((h2 & 0xFFFFu64).to_f32() / 65535.0f32 - 0.5f32) * 30.0f32
+        let phase = (h3 & 0xFFFFu64).to_f32() / 65535.0f32 * 14.0f32
+        let y = ey + 13.0f32 - fmod_pos(phase + tsec * 14.0f32, 14.0f32)
+        let len = if g.weather == 2u8 { 0.9f32 } else { 0.65f32 }
+        let x = ex + rx + tsec * 0.6f32 - 1.0f32
+        OpenGL32.gl_vertex3f(x, y, ez + rz)
+        OpenGL32.gl_vertex3f(x - 0.12f32, y - len, ez + rz)
+        i = i + 1u64
+    }
+    OpenGL32.gl_end()
+    OpenGL32.gl_enable(GL_FOG)
+    OpenGL32.gl_enable(GL_TEXTURE_2D)
+    OpenGL32.gl_enable(GL_ALPHA_TEST)
+}
+
 pub fn render_world(mut g: Game) needs { OpenGL32 } {
     let sky = sky_colors(g.time_ticks)
-    let sr = sky.0; let sg = sky.1; let sb = sky.2
+    let mut_sr = sky.0; let mut_sg = sky.1; let mut_sb = sky.2
+    // overcast darkening + lightning flash
+    if g.weather != 0u8 {
+        let k: f32 = if g.weather == 2u8 { 0.42f32 } else { 0.68f32 }
+        mut_sr = mut_sr * k; mut_sg = mut_sg * k; mut_sb = mut_sb * k
+        if g.weather == 2u8 {
+            let ph = fmod_pos(g.lightning_t, 6.0f32)
+            if ph < 0.1f32 || (ph > 0.2f32 && ph < 0.28f32) {
+                mut_sr = 0.92f32; mut_sg = 0.94f32; mut_sb = 1.0f32
+            }
+        }
+    }
+    let sr = mut_sr; let sg = mut_sg; let sb = mut_sb
     let rd = g.set_render_dist
     let far = if rd.to_f32() * 16.0f32 < 48.0f32 { 48.0f32 } else { rd.to_f32() * 16.0f32 }
     if g.head_in_water {
@@ -388,6 +438,7 @@ pub fn render_world(mut g: Game) needs { OpenGL32 } {
         i = i + 1u64
     }
     render_entities(mut g)
+    render_weather(mut g, ex, ey, ez)
     // translucent pass
     let j: u64 = 0u64
     while j < n {

@@ -52,7 +52,7 @@ fn ui_dirt_bg(mut g: Game) needs { OpenGL32 } {
 
 // ---------------------------------------------------------------- text fields
 
-fn typed_bytes(g: Game) -> Vec<u8> {
+pub fn typed_bytes(g: Game) -> Vec<u8> {
     let out = Vec.new<u8>()
     let shift = key(g, VK_SHIFT)
     let k: i32 = 48i32
@@ -69,13 +69,17 @@ fn typed_bytes(g: Game) -> Vec<u8> {
     if key_tap(g, VK_SPACE) { out.push(32u8) }
     if key_tap(g, 189i32) { if shift { out.push(95u8) } else { out.push(45u8) } }
     if key_tap(g, 190i32) { out.push(46u8) }
+    if key_tap(g, 191i32) { if shift { out.push(63u8) } else { out.push(47u8) } }
+    if key_tap(g, 188i32) { if shift { out.push(60u8) } else { out.push(44u8) } }
+    if key_tap(g, 222i32) { out.push(39u8) }
+    if key_tap(g, 186i32) { if shift { out.push(58u8) } else { out.push(59u8) } }
     if key_tap(g, VK_BACK) { out.push(8u8) }
     if key_tap(g, VK_DELETE) { out.push(127u8) }
     if key_tap(g, VK_TAB) { out.push(9u8) }
     out
 }
 
-fn str_push_byte(s: str, b: u8) -> str {
+pub fn str_push_byte(s: str, b: u8) -> str {
     let bb = std.bytes.Bytes.with_capacity(s.len() + 1u64)
     bb.push_str(s)
     bb.push_byte(b)
@@ -304,8 +308,24 @@ pub fn ui_create(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena
     gfx_text(mut g.gfx, fx, 88.0f32, "World Seed", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, true)
     let _ = ui_text_field(mut g, fx, 100.0f32, fw, "Leave blank for a random seed", g.text_seed.clone(), g.focus_field == 1i32, clickable, 1i32)
     gfx_text(mut g.gfx, fx, 124.0f32, "Seed accepts numbers or any text (hashed like vanilla string seeds).", 1.0f32, 0.7f32, 0.7f32, 0.75f32, 1.0f32, true)
-    gfx_text(mut g.gfx, fx, 136.0f32, "Survival mode. World format: BloodHorizon native (MC saves can be imported).", 1.0f32, 0.7f32, 0.7f32, 0.75f32, 1.0f32, true)
-    let by = 164.0f32
+    gfx_text(mut g.gfx, fx, 136.0f32, "World format: BloodHorizon native (MC saves can be imported).", 1.0f32, 0.7f32, 0.7f32, 0.75f32, 1.0f32, true)
+    let gm_lbl = if g.create_gamemode == GM_CREATIVE { "Game Mode: Creative Mode" } else { "Game Mode: Survival Mode" }
+    if ui_button(mut g, fx, 150.0f32, fw, 20.0f32, gm_lbl, true, clickable) {
+        g.create_gamemode = if g.create_gamemode == GM_CREATIVE { GM_SURVIVAL } else { GM_CREATIVE }
+        if g.create_gamemode == GM_CREATIVE { g.create_hardcore = false }
+    }
+    let hc_lbl = if g.create_hardcore { "Hardcore: ON (one life)" } else { "Hardcore: OFF" }
+    if ui_button(mut g, fx, 174.0f32, fw, 20.0f32, hc_lbl, true, clickable) {
+        if g.create_gamemode == GM_CREATIVE {
+            g.create_gamemode = GM_SURVIVAL
+            g.create_hardcore = true
+        } else {
+            g.create_hardcore = !g.create_hardcore
+        }
+    }
+    let info = if g.create_hardcore { "One life. On death the world is locked; you may only spectate." } else if g.create_gamemode == GM_CREATIVE { "Creative: fly (double-tap Space), instant break, E opens the item picker." } else { "Survival: gather, craft, fight. Chat with T, commands with /help." }
+    gfx_text(mut g.gfx, fx, 199.0f32, info, 1.0f32, 0.72f32, 0.78f32, 0.72f32, 1.0f32, true)
+    let by = 212.0f32
     if ui_button(mut g, fx, by, 108.0f32, 20.0f32, "Create New World", true, clickable) {
         let disp = g.text_name.trim().clone()
         if disp.len() == 0u64 { disp = "New World" }
@@ -432,6 +452,10 @@ pub fn ui_pause(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena 
         g.drag_slider = 0i32
     }
     by = by + 26.0f32
+    if ui_button(mut g, bx, by, bw, 20.0f32, "Statistics", true, true) {
+        g.screen = SCR_STATS
+    }
+    by = by + 26.0f32
     if ui_button(mut g, bx, by, bw, 20.0f32, "Save and Quit to Title", true, true) {
         let _ = save_world(g)
         g.screen = SCR_NONE
@@ -439,25 +463,49 @@ pub fn ui_pause(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena 
         g.has_world = false
         g.mouse_locked = false
     }
-    gfx_text_centered(mut g.gfx, gw * 0.5f32, gh - 24.0f32, "World: ${g.world_disp}  |  Seed: ${g.w.seed}", 1.0f32, 0.75f32, 0.75f32, 0.8f32, 1.0f32, true)
+    let hc_txt = if g.hardcore { "  |  Hardcore" } else { "" }
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, gh - 24.0f32, "World: ${g.world_disp}  |  ${mode_name_short(g.gamemode)}${hc_txt}  |  ${diff_name(g.difficulty)}  |  Seed: ${g.w.seed}", 1.0f32, 0.75f32, 0.75f32, 0.8f32, 1.0f32, true)
 }
 
 pub fn ui_death(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena } {
     let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
     gfx_rect(g.gfx, 0.0f32, 0.0f32, gw, gh, 0.45f32, 0.02f32, 0.02f32, 0.62f32)
-    gfx_text_centered(mut g.gfx, gw * 0.5f32, gh * 0.5f32 - 70.0f32, "You Died!", 2.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
-    gfx_text_centered(mut g.gfx, gw * 0.5f32, gh * 0.5f32 - 44.0f32, "Player ${g.death_cause}", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+    let title = if g.hardcore { "Game Over!" } else { "You Died!" }
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, gh * 0.5f32 - 70.0f32, title, 2.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, gh * 0.5f32 - 44.0f32, "${g.username} ${g.death_cause}", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
     gfx_text_centered(mut g.gfx, gw * 0.5f32, gh * 0.5f32 - 32.0f32, "Score: ${g.xp_level * 100 + (g.xp.to_i32())}  |  Day ${(g.time_ticks / 24000.0).to_i32() + 1}", 1.0f32, 0.8f32, 0.8f32, 0.85f32, 1.0f32, true)
     let bw = 200.0f32; let bx = ((gw - bw) * 0.5f32).to_i32().to_f32()
-    if ui_button(mut g, bx, gh * 0.5f32, bw, 20.0f32, "Respawn", true, true) {
-        player_respawn(mut g)
-    }
-    if ui_button(mut g, bx, gh * 0.5f32 + 26.0f32, bw, 20.0f32, "Title Screen", true, true) {
-        let _ = save_world(g)
-        g.screen = SCR_NONE
-        g.mode = MODE_TITLE
-        g.has_world = false
-        g.mouse_locked = false
+    if g.hardcore {
+        gfx_text_centered(mut g.gfx, gw * 0.5f32, gh * 0.5f32 - 16.0f32, "Hardcore world - this life was your only one.", 1.0f32, 1.0f32, 0.75f32, 0.6f32, 1.0f32, true)
+        if ui_button(mut g, bx, gh * 0.5f32 + 4.0f32, bw, 20.0f32, "Spectate World", true, true) {
+            g.hardcore_dead = true
+            g.health = g.max_health
+            g.food = 20.0f32
+            g.screen = SCR_NONE
+            g.hardcore_dead = true
+            set_gamemode(mut g, GM_SPECTATOR, false)
+            g.screen = SCR_NONE
+            let _ = save_world(g)
+        }
+        if ui_button(mut g, bx, gh * 0.5f32 + 30.0f32, bw, 20.0f32, "Title Screen", true, true) {
+            g.hardcore_dead = true
+            let _ = save_world(g)
+            g.screen = SCR_NONE
+            g.mode = MODE_TITLE
+            g.has_world = false
+            g.mouse_locked = false
+        }
+    } else {
+        if ui_button(mut g, bx, gh * 0.5f32, bw, 20.0f32, "Respawn", true, true) {
+            player_respawn(mut g)
+        }
+        if ui_button(mut g, bx, gh * 0.5f32 + 26.0f32, bw, 20.0f32, "Title Screen", true, true) {
+            let _ = save_world(g)
+            g.screen = SCR_NONE
+            g.mode = MODE_TITLE
+            g.has_world = false
+            g.mouse_locked = false
+        }
     }
 }
 
@@ -952,6 +1000,7 @@ pub fn ui_inventory(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Ar
         clicked = true
         let r = craft_consume(mut g.inv, g.reg, 2i32)
         g.inv.slots[SLOT_CURSOR.to_u64()] = r
+        if r.count > 0u16 { g.stats.crafted = g.stats.crafted + r.count.to_u64() }
     }
     clicked = container_player_slots(mut g, x0, y0, true, mut clicked)
     draw_cursor_stack(mut g)
@@ -980,6 +1029,7 @@ pub fn ui_table(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena 
         clicked = true
         let r = craft_consume(mut g.inv, g.reg, 3i32)
         g.inv.slots[SLOT_CURSOR.to_u64()] = r
+        if r.count > 0u16 { g.stats.crafted = g.stats.crafted + r.count.to_u64() }
     }
     clicked = container_player_slots(mut g, x0, y0, false, mut clicked)
     draw_cursor_stack(mut g)

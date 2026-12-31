@@ -115,6 +115,7 @@ pub fn mob_kill_loot(mut g: Game, kind: u8, x: f32, y: f32, z: f32) {
 
 pub fn player_damage(mut g: Game, amount: f32, cause: str, kx: f32, kz: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
     if g.screen == SCR_DEATH || g.health <= 0.0f32 { return }
+    if g.gamemode == GM_CREATIVE || g.gamemode == GM_SPECTATOR { return }
     let ap = armor_total(g.inv, g.reg)
     let dmg = amount * (1.0f32 - clamp_f32(ap.to_f32() * 0.04f32, 0.0f32, 0.8f32))
     if dmg < 0.0f32 { dmg = 0.0f32 }
@@ -131,10 +132,27 @@ pub fn player_damage(mut g: Game, amount: f32, cause: str, kx: f32, kz: f32) nee
         g.screen = SCR_DEATH
         g.eating = false
         g.eat_t = 0.0f32
+        g.flying = false
+        g.stats.deaths = g.stats.deaths + 1u64
+        chat_push(mut g, "${g.username} ${cause}", CC_WHITE)
         play_sfx(mut g, "entity.player.death", 0.9f32)
     } else {
         play_sfx(mut g, "entity.player.hurt", 0.85f32)
     }
+}
+
+/// Unconditional death (/kill works in every game mode).
+pub fn kill_player(mut g: Game, cause: str) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if g.screen == SCR_DEATH || g.health <= 0.0f32 { return }
+    g.health = 0.0f32
+    g.death_cause = cause.clone()
+    g.screen = SCR_DEATH
+    g.eating = false
+    g.eat_t = 0.0f32
+    g.flying = false
+    g.stats.deaths = g.stats.deaths + 1u64
+    chat_push(mut g, "${g.username} ${cause}", CC_WHITE)
+    play_sfx(mut g, "entity.player.death", 0.9f32)
 }
 
 pub fn player_respawn(mut g: Game) needs { Winmm, std.sys.Fs, std.mem.Arena } {
@@ -161,6 +179,13 @@ pub fn break_block(mut g: Game, x: i32, y: i32, z: i32) needs { Winmm, std.sys.F
     if bd.hardness < 0.0f32 { return }
     world_set_block(mut g.w, g.reg, x, y, z, 0u16, true)
     play_sfx(mut g, block_sound(g.reg, id, "break"), 0.8f32)
+    g.stats.mined = g.stats.mined + 1u64
+    if g.gamemode == GM_CREATIVE {
+        // creative: no drops, no experience, no tool wear
+        g.mine_progress = 0.0f32
+        g.mine_active = false
+        return
+    }
     let held = g.inv.slots[g.inv.sel.to_u64()]
     let can = can_harvest(g.reg, id, held.item)
     if can {
@@ -265,6 +290,43 @@ pub fn player_update(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Ar
         }
         hk = hk + 1i32
     }
+    // double-tap space toggles flight in creative and spectator
+    if key_tap(g, VK_SPACE) {
+        if (g.gamemode == GM_CREATIVE || g.gamemode == GM_SPECTATOR) && g.space_tap != 0u64 && g.now - g.space_tap < 320u64 {
+            g.flying = !g.flying
+            g.vy = 0.0f32
+            g.space_tap = 0u64
+        } else {
+            g.space_tap = g.now
+        }
+    }
+    // middle-click pick block
+    if key_tap(g, VK_MBUTTON) && g.target_hit.hit {
+        let pid = world_get_block(g.w, g.target_hit.bx, g.target_hit.by, g.target_hit.bz)
+        if pid != 0u16 {
+            let pit = g.reg.blocks[pid.to_u64()].item
+            if pit != 65535u16 && pit != 0u16 {
+                let k: i32 = 0i32
+                let found = -1i32
+                while k < 36i32 {
+                    if g.inv.slots[k.to_u64()].item == pit { found = k; break }
+                    k = k + 1i32
+                }
+                if found >= 0i32 {
+                    if found < 9i32 { g.inv.sel = found }
+                    else {
+                        let tmp = g.inv.slots[g.inv.sel.to_u64()]
+                        g.inv.slots[g.inv.sel.to_u64()] = g.inv.slots[found.to_u64()]
+                        g.inv.slots[found.to_u64()] = tmp
+                    }
+                } else if g.gamemode == GM_CREATIVE {
+                    g.inv.slots[g.inv.sel.to_u64()] = stack_new(pit, 64u16)
+                }
+                let s = g.inv.slots[g.inv.sel.to_u64()]
+                if s.count > 0u16 { g.item_name = item_display(g, s.item).clone(); g.item_name_time = 2.0f32 }
+            }
+        }
+    }
     player_movement(mut g, dt)
     // target block
     let d = view_dir(g.yaw, g.pitch)
@@ -336,12 +398,15 @@ fn player_movement(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Aren
     g.in_water = in_water
     let eye_id = world_get_block(g.w, floor_i32(g.px), floor_i32(g.py + eye_height(g)), floor_i32(g.pz))
     g.head_in_water = eye_id == g.reg.b_water
+    if g.gamemode == GM_SPECTATOR { g.flying = true }
+    if g.gamemode == GM_SURVIVAL { g.flying = false }
     let shift = key(g, VK_SHIFT)
-    g.sneak = shift && g.on_ground && !in_water
+    g.sneak = shift && g.on_ground && !in_water && !g.flying
     let ctrl = key(g, VK_CONTROL)
-    g.sprint = (ctrl || fwd) && fwd && !g.sneak && !back && g.food > 6.0f32 && wl > 0.1f32
+    g.sprint = (ctrl || fwd) && fwd && !g.sneak && !back && (g.food > 6.0f32 || g.gamemode != GM_SURVIVAL) && wl > 0.1f32
     let speed: f32 = 4.3f32
-    if g.sneak { speed = 1.3f32 } else if g.sprint { speed = 5.6f32 }
+    if g.flying { speed = if g.sprint { 15.0f32 } else { 10.9f32 } }
+    else if g.sneak { speed = 1.3f32 } else if g.sprint { speed = 5.6f32 }
     if in_water { speed = if g.sprint { 2.7f32 } else { 2.1f32 } }
     if in_lava { speed = 1.2f32 }
     // horizontal acceleration
@@ -355,6 +420,35 @@ fn player_movement(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Aren
     g.vz = g.vz + (tvz - g.vz) * f
     // vertical
     let jump = key(g, VK_SPACE)
+    if g.flying && (g.gamemode == GM_CREATIVE || g.gamemode == GM_SPECTATOR) {
+        let ff = clamp_f32(14.0f32 * dt, 0.0f32, 1.0f32)
+        g.vx = g.vx + (wx * speed - g.vx) * ff
+        g.vz = g.vz + (wz * speed - g.vz) * ff
+        let tvy: f32 = if jump { 8.5f32 } else if shift { -8.5f32 } else { 0.0f32 }
+        g.vy = g.vy + (tvy - g.vy) * clamp_f32(10.0f32 * dt, 0.0f32, 1.0f32)
+        let fx0 = g.px; let fy0 = g.py; let fz0 = g.pz
+        if g.gamemode == GM_SPECTATOR {
+            g.px = fx0 + g.vx * dt
+            g.py = fy0 + g.vy * dt
+            g.pz = fz0 + g.vz * dt
+            g.on_ground = false
+        } else {
+            let fres = move_body(g.w, g.reg, fx0, fy0, fz0, g.vx, g.vy, g.vz, 0.3f32, 1.8f32, dt)
+            g.px = fres.x; g.py = fres.y; g.pz = fres.z
+            g.vx = fres.vx; g.vz = fres.vz
+            g.vy = if jump || shift { g.vy } else { fres.vy }
+            g.on_ground = fres.on_ground
+        }
+        g.fall_start_y = g.py
+        let fmdx = g.px - fx0; let fmdz = g.pz - fz0
+        let fmd = std.f32.sqrt(fmdx * fmdx + fmdz * fmdz)
+        if fmd > 0.0005f32 {
+            g.walk_dist = g.walk_dist + fmd
+            g.bob_phase = g.bob_phase + fmd * 1.2f32
+            g.stats.walk = g.stats.walk + fmd.to_f64()
+        }
+        return
+    }
     if in_water || in_lava {
         g.vy = g.vy - 9.0f32 * dt
         if jump { g.vy = g.vy + 26.0f32 * dt }
@@ -412,6 +506,7 @@ fn player_movement(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Aren
     let md = std.f32.sqrt(mdx * mdx + mdz * mdz)
     if ground && md > 0.0005f32 {
         g.walk_dist = g.walk_dist + md
+        g.stats.walk = g.stats.walk + md.to_f64()
         g.bob_phase = g.bob_phase + md * 2.4f32
         g.step_dist = g.step_dist + md
         if g.step_dist > 2.1f32 {
@@ -456,6 +551,26 @@ fn player_movement(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Aren
 }
 
 fn player_mine(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if g.gamemode == GM_SPECTATOR {
+        g.mine_active = false
+        g.mine_progress = 0.0f32
+        return
+    }
+    if g.gamemode == GM_CREATIVE {
+        if g.lmb && g.target_hit.hit && g.attack_cd <= 0.0f32 {
+            let tx = g.target_hit.bx; let ty = g.target_hit.by; let tz = g.target_hit.bz
+            let id = world_get_block(g.w, tx, ty, tz)
+            let held = g.inv.slots[g.inv.sel.to_u64()]
+            if mine_time(g.reg, id, held.item) >= 0.0f32 {
+                break_block(mut g, tx, ty, tz)
+                g.swing_t = 0.2f32
+                g.attack_cd = 0.2f32
+            }
+        }
+        g.mine_active = false
+        g.mine_progress = 0.0f32
+        return
+    }
     if g.lmb && g.target_hit.hit && g.attack_cd <= 0.0f32 {
         let tx = g.target_hit.bx; let ty = g.target_hit.by; let tz = g.target_hit.bz
         let id = world_get_block(g.w, tx, ty, tz)
@@ -563,6 +678,7 @@ fn player_attack(mut g: Game) needs { Winmm, std.sys.Fs, std.mem.Arena } {
     if g.reg.sound_ids.contains(hrt) { play_sfx(mut g, hrt, 0.7f32) }
     if g.mobs[bi].hp <= 0.0f32 {
         let mx = g.mobs[bi].x; let my = g.mobs[bi].y; let mz = g.mobs[bi].z
+        g.stats.kills = g.stats.kills + 1u64
         mob_kill_loot(mut g, kind, mx, my + 0.4f32, mz)
         let drt = "entity.${mname}.death"
         if g.reg.sound_ids.contains(drt) { play_sfx(mut g, drt, 0.75f32) }
@@ -595,6 +711,7 @@ pub fn block_overlaps_player(g: Game, bx: i32, by: i32, bz: i32) -> bool {
 }
 
 fn player_use(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if g.gamemode == GM_SPECTATOR { return }
     let held = g.inv.slots[g.inv.sel.to_u64()]
     let opened = false
     if g.rmb_press && g.target_hit.hit {
@@ -672,7 +789,8 @@ fn player_use(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
                 if ok {
                     world_set_block(mut g.w, g.reg, nx, ny, nz, bid, true)
                     play_sfx(mut g, block_sound(g.reg, bid, "place"), 0.7f32)
-                    inv_consume_selected(mut g.inv, 1u16)
+                    if g.gamemode != GM_CREATIVE { inv_consume_selected(mut g.inv, 1u16) }
+                    g.stats.placed = g.stats.placed + 1u64
                     g.swing_t = 0.25f32
                 }
             }
@@ -706,6 +824,7 @@ fn player_pickup(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena 
 }
 
 fn player_vitals(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if g.gamemode == GM_CREATIVE || g.gamemode == GM_SPECTATOR { return }
     // food / saturation drain from exhaustion
     if g.exhaustion >= 4.0f32 {
         g.exhaustion = g.exhaustion - 4.0f32
@@ -716,26 +835,32 @@ fn player_vitals(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena 
             g.food = g.food - 1.0f32
         }
     }
-    // natural regeneration
-    if g.food >= 18.0f32 && g.health < g.max_health && g.health > 0.0f32 {
+    // natural regeneration (peaceful heals fast, regardless of hunger)
+    if (g.food >= 18.0f32 || g.difficulty == DIFF_PEACEFUL) && g.health < g.max_health && g.health > 0.0f32 {
         g.regen_t = g.regen_t + dt
-        if g.regen_t >= 3.5f32 {
+        let regen_period: f32 = if g.difficulty == DIFF_PEACEFUL { 1.5f32 } else { 3.5f32 }
+        if g.regen_t >= regen_period {
             g.regen_t = 0.0f32
             g.health = g.health + 1.0f32
             if g.health > g.max_health { g.health = g.max_health }
-            g.exhaustion = g.exhaustion + 2.5f32
+            if g.difficulty != DIFF_PEACEFUL { g.exhaustion = g.exhaustion + 2.5f32 }
         }
     } else {
         g.regen_t = 0.0f32
     }
-    // starvation (normal difficulty: never kills, stops at 1 health)
-    if g.food <= 0.0f32 {
+    // starvation: easy stops at 10, normal at 1, hard kills
+    if g.food <= 0.0f32 && g.difficulty != DIFF_PEACEFUL {
         g.starve_t = g.starve_t + dt
         if g.starve_t >= 3.0f32 {
             g.starve_t = 0.0f32
-            if g.health > 1.0f32 {
-                g.health = g.health - 1.0f32
-                play_sfx(mut g, "entity.player.hurt", 0.5f32)
+            if g.difficulty == DIFF_HARD {
+                player_damage(mut g, 1.0f32, "starved to death", 0.0f32, 0.0f32)
+            } else {
+                let floor_hp: f32 = if g.difficulty == DIFF_EASY { 10.0f32 } else { 1.0f32 }
+                if g.health > floor_hp {
+                    g.health = g.health - 1.0f32
+                    play_sfx(mut g, "entity.player.hurt", 0.5f32)
+                }
             }
         }
     } else {

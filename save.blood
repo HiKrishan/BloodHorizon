@@ -174,6 +174,20 @@ pub fn save_world(g: Game) -> bool needs { std.sys.Fs } {
     b.push_str("xp=${fmt_f32_2(g.xp)}\n")
     b.push_str("xp_level=${g.xp_level}\n")
     b.push_str("air=${fmt_f32_1(g.air)}\n")
+    b.push_str("gamemode=${g.gamemode}\n")
+    b.push_str("difficulty=${g.difficulty}\n")
+    b.push_str("hardcore=${if g.hardcore { 1i32 } else { 0i32 }}\n")
+    b.push_str("hardcore_dead=${if g.hardcore_dead { 1i32 } else { 0i32 }}\n")
+    b.push_str("flying=${if g.flying { 1i32 } else { 0i32 }}\n")
+    b.push_str("weather=${g.weather}\n")
+    b.push_str("weather_t=${fmt_f32_1(g.weather_t)}\n")
+    b.push_str("mined=${g.stats.mined}\n")
+    b.push_str("placed=${g.stats.placed}\n")
+    b.push_str("kills=${g.stats.kills}\n")
+    b.push_str("deaths=${g.stats.deaths}\n")
+    b.push_str("crafted=${g.stats.crafted}\n")
+    b.push_str("walk=${fmt_f64(g.stats.walk, 2u64)}\n")
+    b.push_str("play=${fmt_f64(g.stats.play, 2u64)}\n")
     if !write_bytes("${dir}/level.txt", b.into_vec()) { return false }
     // player inventory
     let pb = std.bytes.Bytes.with_capacity(1024u64)
@@ -288,6 +302,24 @@ pub fn reset_world_state(mut g: Game, name: str, disp: str, seed: u64) {
     g.eat_t = 0.0f32
     g.save_t = 0.0f32
     g.fade = 1.0f32
+    g.gamemode = GM_SURVIVAL
+    g.difficulty = DIFF_NORMAL
+    g.hardcore = false
+    g.hardcore_dead = false
+    g.flying = false
+    g.space_tap = 0u64
+    g.weather = 0u8
+    g.weather_t = 600.0f32
+    g.lightning_t = 0.0f32
+    g.chat_open = false
+    g.chat_text = ""
+    g.chat_lines = Vec.new<str>()
+    g.chat_colors = Vec.new<u8>()
+    g.chat_times = Vec.new<f32>()
+    g.stats = stats_new()
+    g.creative_page = 0i32
+    g.creative_search = ""
+    g.creative_focus = true
 }
 
 /// Creates a brand new world (finds a spawn, sets the player there and gives starting items).
@@ -295,6 +327,8 @@ pub fn create_world(mut g: Game, disp: str, seed_str: str) -> bool needs { std.s
     let folder = make_folder_name(g.root, disp)
     let seed = seed_from_str(seed_str)
     reset_world_state(mut g, folder, disp, seed)
+    g.gamemode = g.create_gamemode
+    g.hardcore = g.create_hardcore && g.create_gamemode == GM_SURVIVAL
     let sp = world_find_spawn(mut g.w, g.reg)
     g.spawn_x = sp.0; g.spawn_y = sp.1; g.spawn_z = sp.2
     g.px = sp.0; g.py = sp.1; g.pz = sp.2
@@ -315,6 +349,25 @@ pub fn load_world(mut g: Game, name: str) -> bool needs { std.sys.Fs } {
     let seed = kv_u64(txt, "seed=", 0u64)
     let disp = kv_str(txt, "name=", name)
     reset_world_state(mut g, name, disp, seed)
+    // a finished hardcore world cannot be re-entered (only spectating is allowed)
+    let lhc = kv_i64(txt, "hardcore=", 0i64) != 0i64
+    let lhcd = kv_i64(txt, "hardcore_dead=", 0i64) != 0i64
+    let lgm = clamp_i32(kv_i64(txt, "gamemode=", 0i64).to_i32(), 0i32, 2i32).to_u8()
+    if lhc && lhcd && lgm != GM_SPECTATOR { return false }
+    g.gamemode = lgm
+    g.hardcore = lhc
+    g.hardcore_dead = lhcd
+    g.difficulty = clamp_i32(kv_i64(txt, "difficulty=", 2i64).to_i32(), 0i32, 3i32).to_u8()
+    g.flying = kv_i64(txt, "flying=", 0i64) != 0i64 && (lgm == GM_CREATIVE || lgm == GM_SPECTATOR)
+    g.weather = clamp_i32(kv_i64(txt, "weather=", 0i64).to_i32(), 0i32, 2i32).to_u8()
+    g.weather_t = kv_f32(txt, "weather_t=", 600.0f32)
+    g.stats.mined = kv_u64(txt, "mined=", 0u64)
+    g.stats.placed = kv_u64(txt, "placed=", 0u64)
+    g.stats.kills = kv_u64(txt, "kills=", 0u64)
+    g.stats.deaths = kv_u64(txt, "deaths=", 0u64)
+    g.stats.crafted = kv_u64(txt, "crafted=", 0u64)
+    g.stats.walk = kv_f64(txt, "walk=", 0.0)
+    g.stats.play = kv_f64(txt, "play=", 0.0)
     // imported Minecraft terrain (optional side file written by the MC save importer)
     world_load_imports(mut g.w, "${dir}/mcchunks.bin")
     g.time_ticks = kv_f64(txt, "time=", 1000.0)

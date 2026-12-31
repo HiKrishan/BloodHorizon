@@ -73,6 +73,7 @@ pub fn loading_step(mut g: Game) -> bool needs { Kernel32, Winmm, std.mem.Arena 
         g.last_chunk_cx = 999999i32
         g.last_chunk_cz = 999999i32
         audio_set_mode(mut g.audio, 2u8, g.now)
+        chat_push(mut g, "${g.username} joined the game", CC_YELLOW)
         return true
     }
     false
@@ -195,7 +196,7 @@ pub fn poll_input(mut g: Game, dt: f32) needs { User32 } {
     }
     let cw = g.gfx.w
     let ch = g.gfx.h
-    let want_lock = g.mode == MODE_GAME && g.has_world && g.screen == SCR_NONE && focused
+    let want_lock = g.mode == MODE_GAME && g.has_world && g.screen == SCR_NONE && focused && !g.chat_open
     if want_lock {
         if !g.mouse_locked {
             g.mouse_locked = true
@@ -301,6 +302,11 @@ fn update_mobs(mut g: Game, dt: f32, daylight: f32) needs { Winmm, std.sys.Fs, s
     let i: u64 = 0u64
     while i < g.mobs.len() {
         let m = g.mobs[i]
+        if g.difficulty == DIFF_PEACEFUL && mob_hostile(m.kind) {
+            // peaceful: hostile mobs vanish
+            let _ = vec_swap_remove(mut g.mobs, i)
+            continue
+        }
         let dx = m.x - g.px
         let dz = m.z - g.pz
         let d2 = dx * dx + dz * dz
@@ -317,7 +323,7 @@ fn update_mobs(mut g: Game, dt: f32, daylight: f32) needs { Winmm, std.sys.Fs, s
             let dl = std.f32.sqrt(ddx * ddx + ddz * ddz)
             let kx = if dl > 0.001f32 { ddx / dl * 4.8f32 } else { 0.0f32 }
             let kz = if dl > 0.001f32 { ddz / dl * 4.8f32 } else { 0.0f32 }
-            let dmg = mob_dmg(m.kind)
+            let dmg = mob_dmg(m.kind) * diff_dmg_mul(g.difficulty)
             player_damage(mut g, dmg, "was slain by a ${mob_name(m.kind)}", kx, kz)
         } else if ev == 2u8 {
             // creeper explosion
@@ -331,7 +337,7 @@ fn update_mobs(mut g: Game, dt: f32, daylight: f32) needs { Winmm, std.sys.Fs, s
             let ddz = g.pz - ez
             let dist = std.f32.sqrt(ddx * ddx + ddy * ddy + ddz * ddz)
             if dist < 7.0f32 {
-                let dmg = clamp_f32((1.0f32 - dist / 14.0f32) * 30.0f32, 0.0f32, 22.0f32)
+                let dmg = clamp_f32((1.0f32 - dist / 14.0f32) * 30.0f32, 0.0f32, 22.0f32) * diff_dmg_mul(g.difficulty)
                 let dl = std.f32.sqrt(ddx * ddx + ddz * ddz)
                 let kx = if dl > 0.01f32 && dist < 6.0f32 { ddx / dl * (1.0f32 - dist / 6.0f32) * 9.0f32 } else { 0.0f32 }
                 let kz = if dl > 0.01f32 && dist < 6.0f32 { ddz / dl * (1.0f32 - dist / 6.0f32) * 9.0f32 } else { 0.0f32 }
@@ -403,7 +409,7 @@ fn spawn_mobs(mut g: Game, dt: f32, daylight: f32) {
         let roll = rng_chance(mut g.rng, if night { 0.7f32 } else { 0.22f32 })
         let kind: u8 = MOB_PIG
         let ok = false
-        if roll && dark_ok && hostile_n < 20i32 {
+        if roll && dark_ok && hostile_n < 20i32 && g.difficulty != DIFF_PEACEFUL {
             let r = rng_below(mut g.rng, 100u64)
             if r < 34u64 { kind = MOB_ZOMBIE } else if r < 58u64 { kind = MOB_SKELETON } else if r < 80u64 { kind = MOB_CREEPER } else { kind = MOB_SPIDER }
             ok = true
@@ -421,13 +427,49 @@ fn spawn_mobs(mut g: Game, dt: f32, daylight: f32) {
     }
 }
 
+fn weather_cycle(mut g: Game) {
+    // random weather like vanilla: mostly clear, sometimes rain, rarely thunder
+    let r = rng_below(mut g.rng, 100u64)
+    if g.weather != 0u8 {
+        g.weather = 0u8
+        g.weather_t = 600.0f32 + rng_range(mut g.rng, 0.0f32, 900.0f32)
+    } else if r < 26u64 {
+        g.weather = 1u8
+        g.weather_t = 240.0f32 + rng_range(mut g.rng, 0.0f32, 360.0f32)
+        chat_push(mut g, "It starts to rain", CC_GRAY)
+    } else if r < 40u64 {
+        g.weather = 2u8
+        g.weather_t = 180.0f32 + rng_range(mut g.rng, 0.0f32, 300.0f32)
+        chat_push(mut g, "A thunderstorm rolls in", CC_GRAY)
+    } else {
+        g.weather_t = 600.0f32 + rng_range(mut g.rng, 0.0f32, 900.0f32)
+    }
+}
+
 pub fn game_tick(mut g: Game, dt: f32) needs { User32, Winmm, std.sys.Fs, std.mem.Arena, Kernel32 } {
     if g.msg_time > 0.0f32 { g.msg_time = g.msg_time - dt; if g.msg_time < 0.0f32 { g.msg_time = 0.0f32 } }
+    chat_tick(mut g, dt)
+    // chat bar swallows all input while open
+    if g.chat_open {
+        if key_tap(g, VK_ESCAPE) {
+            g.chat_open = false
+            g.chat_text = ""
+        } else if key_tap(g, VK_RETURN) {
+            chat_submit(mut g)
+        } else {
+            chat_input(mut g)
+        }
+        return
+    }
     // global hotkeys
     if key_tap(g, VK_F3) { g.show_debug = !g.show_debug }
     if key_tap(g, VK_F2) { g.shot_request = true }
     if key_tap(g, 72i32) { g.show_help = !g.show_help }
     if key_tap(g, VK_F1) { g.show_hud = !g.show_hud }
+    if g.screen == SCR_NONE {
+        if key_tap(g, 84i32) { chat_begin(mut g, ""); return }
+        if key_tap(g, 191i32) { chat_begin(mut g, "/"); return }
+    }
     // screen transitions
     if key_tap(g, VK_ESCAPE) {
         if g.screen == SCR_NONE {
@@ -439,6 +481,8 @@ pub fn game_tick(mut g: Game, dt: f32) needs { User32, Winmm, std.sys.Fs, std.me
             g.save_t = 0.0f32
         } else if g.screen == SCR_INV || g.screen == SCR_TABLE || g.screen == SCR_FURNACE {
             ui_close_container(mut g)
+        } else if g.screen == SCR_CREATIVE || g.screen == SCR_STATS {
+            g.screen = SCR_NONE
         } else if g.screen == SCR_SETTINGS {
             g.drag_slider = 0i32
             let _ = settings_save(g)
@@ -447,22 +491,37 @@ pub fn game_tick(mut g: Game, dt: f32) needs { User32, Winmm, std.sys.Fs, std.me
             g.screen = SCR_NONE
         }
     }
-    // opening / closing containers (E toggles the inventory)
+    // opening / closing containers (E toggles the inventory; creative gets the item picker)
     if g.screen == SCR_NONE {
         if key_tap(g, 69i32) {
-            g.craft_size = 2i32
-            g.screen = SCR_INV
             g.mine_active = false
             g.eating = false
             g.eat_t = 0.0f32
+            if g.gamemode == GM_CREATIVE {
+                g.creative_focus = true
+                g.screen = SCR_CREATIVE
+            } else {
+                g.craft_size = 2i32
+                g.screen = SCR_INV
+            }
         }
     } else if g.screen == SCR_INV || g.screen == SCR_TABLE || g.screen == SCR_FURNACE {
         if key_tap(g, 69i32) { ui_close_container(mut g) }
+    } else if g.screen == SCR_CREATIVE {
+        if key_tap(g, 69i32) { g.screen = SCR_NONE }
     }
     if g.screen == SCR_NONE {
         if g.mine_active && !g.lmb { g.mine_active = false; g.mine_progress = 0.0f32 }
         g.time_ticks = g.time_ticks + dt.to_f64() * 20.0f64
         g.day_light = sky_brightness(g.time_ticks)
+        g.stats.play = g.stats.play + dt.to_f64()
+        g.weather_t = g.weather_t - dt
+        if g.weather_t <= 0.0f32 { weather_cycle(mut g) }
+        if g.weather == 2u8 {
+            g.lightning_t = g.lightning_t + dt
+        } else {
+            g.lightning_t = 0.0f32
+        }
         player_update(mut g, dt)
         if g.screen == SCR_NONE {
             update_mobs(mut g, dt, g.day_light)
@@ -503,7 +562,7 @@ fn auto_inject_key(mut g: Game, vk: i32) {
 }
 
 /// Drives scripted verification runs. Called after poll_input, before game_tick.
-pub fn auto_tick(mut g: Game) needs { std.sys.Fs, std.sys.Env } {
+pub fn auto_tick(mut g: Game) needs { std.sys.Fs, std.sys.Env, Winmm, std.mem.Arena } {
     if !g.auto { return }
     g.auto_frames = g.auto_frames + 1i64
     if g.auto_mode == "title" {
@@ -637,6 +696,87 @@ pub fn auto_tick(mut g: Game) needs { std.sys.Fs, std.sys.Env } {
                     g.auto_quit = true
                 }
             }
+            return
+        }
+        return
+    }
+    if g.auto_mode == "cmds" {
+        // Phase A self-test: chat, commands, creative picker, weather, stats screens.
+        if g.auto_step == 0 && g.frame >= 4u64 {
+            let _ = create_world(mut g, "Commands Test", "424242")
+            begin_loading(mut g)
+            g.auto_step = 1
+            return
+        }
+        if g.auto_step == 1 && g.mode == MODE_GAME {
+            g.yaw = 20.0f32; g.pitch = 8.0f32
+            let _ = cmd_exec(mut g, "gamemode creative")
+            let _ = cmd_exec(mut g, "time set noon")
+            let _ = cmd_exec(mut g, "give diamond_block 64")
+            let _ = cmd_exec(mut g, "give diamond_sword")
+            let _ = cmd_exec(mut g, "give golden_apple 5")
+            let _ = cmd_exec(mut g, "summon pig 3")
+            let _ = cmd_exec(mut g, "weather clear")
+            let _ = cmd_exec(mut g, "difficulty hard")
+            let _ = cmd_exec(mut g, "seed")
+            g.auto_step = 2
+            g.auto_time = 0.9f32
+            return
+        }
+        if g.auto_step == 2 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                chat_begin(mut g, "/give golden_apple 5")
+                g.auto_view = 0i32
+                g.shot_request = true
+                g.auto_step = 3
+                g.auto_time = 0.35f32
+            }
+            return
+        }
+        if g.auto_step == 3 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                chat_submit(mut g)
+                g.creative_search = "diamond".clone()
+                g.creative_page = 0i32
+                g.screen = SCR_CREATIVE
+                g.auto_view = 1i32
+                g.shot_request = true
+                g.auto_step = 4
+                g.auto_time = 0.35f32
+            }
+            return
+        }
+        if g.auto_step == 4 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                g.screen = SCR_NONE
+                g.weather = 2u8
+                g.weather_t = 300.0f32
+                g.lightning_t = 1.0f32
+                g.flying = true
+                g.auto_view = 2i32
+                g.shot_request = true
+                g.auto_step = 5
+                g.auto_time = 0.5f32
+            }
+            return
+        }
+        if g.auto_step == 5 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                g.screen = SCR_STATS
+                g.auto_view = 3i32
+                g.shot_request = true
+                g.auto_step = 6
+                g.auto_time = 0.35f32
+            }
+            return
+        }
+        if g.auto_step == 6 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 { g.auto_quit = true }
             return
         }
         return
@@ -884,7 +1024,7 @@ pub fn auto_tick(mut g: Game) needs { std.sys.Fs, std.sys.Env } {
 
 fn screenshot_now(mut g: Game) needs { OpenGL32, std.sys.Fs } {
     if g.auto_shot.len() > 0u64 {
-        let path = if g.auto_mode == "play" { "${g.auto_shot}_${g.auto_step}.bmp" } else if g.auto_mode == "import" { "${g.auto_shot}_v${g.auto_view}.bmp" } else if g.auto_mode == "screens" { "${g.auto_shot}_${g.auto_view}.bmp" } else { g.auto_shot.clone() }
+        let path = if g.auto_mode == "play" { "${g.auto_shot}_${g.auto_step}.bmp" } else if g.auto_mode == "import" { "${g.auto_shot}_v${g.auto_view}.bmp" } else if g.auto_mode == "screens" || g.auto_mode == "cmds" { "${g.auto_shot}_${g.auto_view}.bmp" } else { g.auto_shot.clone() }
         if gfx_screenshot(g.gfx, path) {
             game_msg(mut g, "Screenshot saved: ${path}")
         } else {
@@ -980,7 +1120,10 @@ pub fn run_frame(mut g: Game) needs { User32, Gdi32, OpenGL32, Kernel32, Winmm, 
         else if g.screen == SCR_FURNACE { ui_furnace(mut g) }
         else if g.screen == SCR_DEATH { ui_death(mut g) }
         else if g.screen == SCR_SETTINGS { ui_settings(mut g) }
-        if g.show_debug && g.screen == SCR_NONE { ui_debug(mut g) }
+        else if g.screen == SCR_CREATIVE { ui_creative(mut g) }
+        else if g.screen == SCR_STATS { ui_stats(mut g) }
+        if g.show_debug && g.screen == SCR_NONE && !g.chat_open { ui_debug(mut g) }
+        if g.screen == SCR_NONE || g.chat_open { ui_chat(mut g) }
         ui_toast(mut g)
     } else {
         gfx_begin_ui(mut g.gfx)
