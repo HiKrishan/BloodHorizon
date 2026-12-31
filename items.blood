@@ -1,0 +1,519 @@
+// items.blood - item stacks, inventory, crafting, smelting, tools, drops and armor.
+namespace bloodhorizon
+
+@derive(Copy)
+pub struct Stack {
+    pub item: u16
+    pub count: u16
+    pub dmg: u16
+}
+
+// Inventory slot layout inside Inv.slots
+pub const SLOT_HOTBAR: i32 = 0
+pub const SLOT_MAIN: i32 = 9
+pub const SLOT_ARMOR: i32 = 36
+pub const SLOT_CRAFT: i32 = 40
+pub const SLOT_RESULT: i32 = 49
+pub const SLOT_CURSOR: i32 = 50
+pub const INV_SLOTS: i32 = 51
+
+pub struct Inv {
+    pub slots: Vec<Stack>
+    pub sel: i32
+}
+
+pub fn stack_empty() -> Stack {
+    Stack { item: 0u16, count: 0u16, dmg: 0u16 }
+}
+
+pub fn stack_new(item: u16, count: u16) -> Stack {
+    if item == 0u16 || count == 0u16 { return stack_empty() }
+    Stack { item, count, dmg: 0u16 }
+}
+
+pub fn stack_id(reg: Registry, name: str, count: u16) -> Stack {
+    stack_new(reg.item_ids.lookup(name) ?? 0u16, count)
+}
+
+pub fn inv_new() -> Inv {
+    let slots = Vec.filled<Stack>(INV_SLOTS.to_u64(), stack_empty())
+    Inv { slots, sel: 0i32 }
+}
+
+pub fn inv_slot(inv: Inv, i: i32) -> Stack {
+    inv.slots[i.to_u64()]
+}
+
+pub fn inv_set(mut inv: Inv, i: i32, s: Stack) {
+    inv.slots[i.to_u64()] = s
+}
+
+/// Adds a stack to the 36 player slots (hotbar first, then main). Returns the leftover.
+pub fn inv_add(mut inv: Inv, reg: Registry, s: Stack) -> Stack {
+    if s.item == 0u16 || s.count == 0u16 { return stack_empty() }
+    let ms = reg.items[s.item.to_u64()].max_stack.to_u16()
+    if ms == 0u16 { ms = 64u16 }
+    let rem = s.count
+    // merge into existing partial stacks
+    let i: i32 = 0i32
+    while i < 36i32 && rem > 0u16 {
+        let cur = inv.slots[i.to_u64()]
+        if cur.item == s.item && cur.dmg == s.dmg && cur.count < ms {
+            let space = ms - cur.count
+            let mv = if rem < space { rem } else { space }
+            inv.slots[i.to_u64()].count = cur.count + mv
+            rem = rem - mv
+        }
+        i = i + 1i32
+    }
+    // fill empty slots
+    let j: i32 = 0i32
+    while j < 36i32 && rem > 0u16 {
+        if inv.slots[j.to_u64()].count == 0u16 {
+            let mv = if rem < ms { rem } else { ms }
+            inv.slots[j.to_u64()] = Stack { item: s.item, count: mv, dmg: s.dmg }
+            rem = rem - mv
+        }
+        j = j + 1i32
+    }
+    if rem == 0u16 { stack_empty() } else { Stack { item: s.item, count: rem, dmg: s.dmg } }
+}
+
+pub fn inv_count(inv: Inv, item: u16) -> u32 {
+    let total: u32 = 0u32
+    let i: i32 = 0i32
+    while i < 36i32 {
+        let c = inv.slots[i.to_u64()]
+        if c.item == item { total = total + c.count.to_u32() }
+        i = i + 1i32
+    }
+    total
+}
+
+pub fn inv_remove(mut inv: Inv, item: u16, count: u32) -> bool {
+    let need = count
+    // remove from main inventory last-to-first so hotbar items linger
+    let i: i32 = 35i32
+    while i >= 0i32 && need > 0u32 {
+        let c = inv.slots[i.to_u64()]
+        if c.item == item {
+            let take = if c.count.to_u32() < need { c.count.to_u32() } else { need }
+            let left = c.count.to_u32() - take
+            if left == 0u32 { inv.slots[i.to_u64()] = stack_empty() }
+            else { inv.slots[i.to_u64()].count = left.to_u16() }
+            need = need - take
+        }
+        i = i - 1i32
+    }
+    need == 0u32
+}
+
+pub fn inv_consume_selected(mut inv: Inv, n: u16) {
+    let i = inv.sel
+    let s = inv.slots[i.to_u64()]
+    if s.count <= n { inv.slots[i.to_u64()] = stack_empty() }
+    else { inv.slots[i.to_u64()].count = s.count - n }
+}
+
+// ---------------------------------------------------------------- crafting
+
+fn grid_ids(inv: Inv, size: i32) -> [u16; 9] {
+    let g: [u16; 9] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+    let y: i32 = 0i32
+    while y < size {
+        let x: i32 = 0i32
+        while x < size {
+            let s = inv.slots[(SLOT_CRAFT + y * 3i32 + x).to_u64()]
+            if s.count > 0u16 { g[(y * 3i32 + x).to_u64()] = s.item }
+            x = x + 1i32
+        }
+        y = y + 1i32
+    }
+    g
+}
+
+fn ing_has(ing: Ing, item: u16) -> bool {
+    let k: u64 = 0u64
+    while k < ing.items.len() {
+        if ing.items[k] == item { return true }
+        k = k + 1u64
+    }
+    false
+}
+
+fn shaped_match(g: [u16; 9], rc: Recipe, size: i32, mirror: bool) -> bool {
+    let rw = rc.w.to_i32()
+    let rh = rc.h.to_i32()
+    if rw > size || rh > size { return false }
+    let oy: i32 = 0i32
+    while oy + rh <= size {
+        let ox: i32 = 0i32
+        while ox + rw <= size {
+            let ok: bool = true
+            let gy: i32 = 0i32
+            while gy < size && ok {
+                let gx: i32 = 0i32
+                while gx < size && ok {
+                    let cell = g[(gy * 3i32 + gx).to_u64()]
+                    let ridx: i32 = -1i32
+                    if gx >= ox && gx < ox + rw && gy >= oy && gy < oy + rh {
+                        let lx = gx - ox
+                        let col = if mirror { rw - 1i32 - lx } else { lx }
+                        ridx = (gy - oy) * rw + col
+                    }
+                    if ridx < 0i32 {
+                        if cell != 0u16 { ok = false }
+                    } else {
+                        let ci: u64 = rc.cells[ridx.to_u64()].to_u64()
+                        if ci == 0u64 {
+                            if cell != 0u16 { ok = false }
+                        } else if cell == 0u16 {
+                            ok = false
+                        } else {
+                            let ing = rc.ings[ci - 1u64]
+                            if !ing_has(ing, cell) { ok = false }
+                        }
+                    }
+                    gx = gx + 1i32
+                }
+                gy = gy + 1i32
+            }
+            if ok { return true }
+            ox = ox + 1i32
+        }
+        oy = oy + 1i32
+    }
+    false
+}
+
+fn shapeless_match(g: [u16; 9], rc: Recipe, size: i32) -> bool {
+    let cells = Vec.new<u16>()
+    let y: i32 = 0i32
+    while y < size {
+        let x: i32 = 0i32
+        while x < size {
+            let it = g[(y * 3i32 + x).to_u64()]
+            if it != 0u16 { cells.push(it) }
+            x = x + 1i32
+        }
+        y = y + 1i32
+    }
+    let need = rc.ings.len()
+    if cells.len() != need { return false }
+    let used = Vec.filled<bool>(need, false)
+    let ci: u64 = 0u64
+    while ci < cells.len() {
+        let item = cells[ci]
+        let hit: i64 = -1i64
+        let k: u64 = 0u64
+        while k < need {
+            if !used[k] && ing_has(rc.ings[k], item) { hit = k.to_i64(); break }
+            k = k + 1u64
+        }
+        if hit < 0i64 { return false }
+        used[hit.to_u64()] = true
+        ci = ci + 1u64
+    }
+    true
+}
+
+/// Returns the crafting result for the inventory's crafting grid (size 2 or 3) without consuming.
+pub fn craft_match(inv: Inv, reg: Registry, size: i32) -> Stack {
+    let g = grid_ids(inv, size)
+    let any = false
+    let k: u64 = 0u64
+    while k < 9u64 {
+        if g[k] != 0u16 { any = true }
+        k = k + 1u64
+    }
+    if !any { return stack_empty() }
+    let r: u64 = 0u64
+    while r < reg.recipes.len() {
+        let rc = reg.recipes[r]
+        if rc.kind == 0u8 {
+            if shaped_match(g, rc, size, false) || shaped_match(g, rc, size, true) {
+                return Stack { item: rc.result, count: rc.count.to_u16(), dmg: 0u16 }
+            }
+        } else if rc.kind == 1u8 {
+            if shapeless_match(g, rc, size) {
+                return Stack { item: rc.result, count: rc.count.to_u16(), dmg: 0u16 }
+            }
+        }
+        r = r + 1u64
+    }
+    stack_empty()
+}
+
+/// Consumes one craft from the grid and returns the resulting cursor stack.
+pub fn craft_consume(mut inv: Inv, reg: Registry, size: i32) -> Stack {
+    let res = craft_match(inv, reg, size)
+    if res.item == 0u16 { return inv.slots[SLOT_CURSOR.to_u64()] }
+    let cur = inv.slots[SLOT_CURSOR.to_u64()]
+    let ms = reg.items[res.item.to_u64()].max_stack.to_u16()
+    if cur.count > 0u16 {
+        if cur.item != res.item || cur.count + res.count > ms { return cur }
+    }
+    let y: i32 = 0i32
+    while y < size {
+        let x: i32 = 0i32
+        while x < size {
+            let i = (SLOT_CRAFT + y * 3i32 + x).to_u64()
+            let s = inv.slots[i]
+            if s.count > 0u16 {
+                if s.count == 1u16 { inv.slots[i] = stack_empty() }
+                else { inv.slots[i].count = s.count - 1u16 }
+            }
+            x = x + 1i32
+        }
+        y = y + 1i32
+    }
+    if cur.count == 0u16 { return res }
+    let c = inv.slots[SLOT_CURSOR.to_u64()]
+    inv.slots[SLOT_CURSOR.to_u64()].count = c.count + res.count
+    inv.slots[SLOT_CURSOR.to_u64()]
+}
+
+// ---------------------------------------------------------------- tools & mining
+
+pub fn tier_speed(tier: u8) -> f32 {
+    if tier == 1u8 { return 2.0f32 }
+    if tier == 2u8 { return 4.0f32 }
+    if tier == 3u8 { return 6.0f32 }
+    if tier == 4u8 { return 5.0f32 }
+    if tier == 5u8 { return 12.0f32 }
+    if tier == 6u8 { return 8.0f32 }
+    if tier == 7u8 { return 9.0f32 }
+    1.0f32
+}
+
+pub fn tier_level(tier: u8) -> i32 {
+    if tier == 1u8 || tier == 5u8 { return 1i32 }
+    if tier == 2u8 || tier == 4u8 { return 2i32 }
+    if tier == 3u8 { return 3i32 }
+    if tier == 6u8 || tier == 7u8 { return 4i32 }
+    0i32
+}
+
+pub fn tier_attack(tier: u8) -> f32 {
+    if tier == 1u8 { return 4.0f32 }
+    if tier == 2u8 { return 5.0f32 }
+    if tier == 3u8 { return 6.0f32 }
+    if tier == 4u8 { return 6.0f32 }
+    if tier == 5u8 { return 4.0f32 }
+    if tier == 6u8 { return 7.0f32 }
+    if tier == 7u8 { return 8.0f32 }
+    1.0f32
+}
+
+fn str_has(s: str, sub: str) -> bool {
+    (s.find(sub) ?? 1000000u64) != 1000000u64
+}
+
+pub fn block_harvest_level(reg: Registry, id: u16) -> i32 {
+    let nm = reg.blocks[id.to_u64()].name
+    if str_has(nm, "diamond_ore") || str_has(nm, "emerald_ore") || str_has(nm, "gold_ore") || str_has(nm, "redstone_ore") || nm == "obsidian" || str_has(nm, "crying_obsidian") || str_has(nm, "ancient_debris") { return 3i32 }
+    if str_has(nm, "iron_ore") || str_has(nm, "copper_ore") || str_has(nm, "lapis_ore") { return 2i32 }
+    let bd = reg.blocks[id.to_u64()]
+    if bd.hardness < 0.0f32 { return 0i32 }
+    if str_has(nm, "log") || str_has(nm, "planks") || str_has(nm, "wood") || str_has(nm, "wool") || str_has(nm, "leaves") || str_has(nm, "dirt") || nm == "sand" || nm == "gravel" || str_has(nm, "glass") || str_has(nm, "tinted") { return 0i32 }
+    let k = bd.kind
+    let cubeish = k == KIND_CUBE || k == KIND_PILLAR || k == KIND_CUBE_ORIENTABLE || k == KIND_SLAB || k == KIND_STAIRS || k == KIND_WALL
+    if cubeish && bd.hardness >= 0.9f32 { return 1i32 }
+    0i32
+}
+
+pub fn block_tool_class(reg: Registry, id: u16) -> u8 {
+    let nm = reg.blocks[id.to_u64()].name
+    if str_has(nm, "log") || str_has(nm, "planks") || str_has(nm, "wood") || str_has(nm, "fence") || str_has(nm, "door") || nm == "crafting_table" || nm == "chest" || nm == "barrel" || str_has(nm, "bookshelf") || str_has(nm, "sign") || nm == "ladder" || nm == "composter" { return 3u8 }
+    if str_has(nm, "dirt") || nm == "grass_block" || nm == "sand" || nm == "red_sand" || nm == "gravel" || nm == "clay" || str_has(nm, "snow") || nm == "soul_sand" || nm == "soul_soil" || nm == "farmland" || nm == "mycelium" || nm == "podzol" || nm == "mud" { return 4u8 }
+    if nm == "cobweb" { return 1u8 }
+    let k = reg.blocks[id.to_u64()].kind
+    if k == KIND_CUBE || k == KIND_PILLAR || k == KIND_CUBE_ORIENTABLE || k == KIND_SLAB || k == KIND_STAIRS || k == KIND_CUBE_TRANSLUCENT || str_has(nm, "ore") || str_has(nm, "terracotta") || str_has(nm, "concrete") { return 2u8 }
+    0u8
+}
+
+/// True if the tool in `tool_item` can harvest `block_id` (i.e. the block will drop).
+pub fn can_harvest(reg: Registry, block_id: u16, tool_item: u16) -> bool {
+    let req = block_harvest_level(reg, block_id)
+    if req <= 0i32 { return true }
+    if tool_item == 0u16 { return false }
+    let td = reg.items[tool_item.to_u64()]
+    if td.tool_kind != 2u8 { return false }
+    tier_level(td.tier) >= req
+}
+
+/// Seconds needed to break the block with the given tool item (MC-like formula).
+pub fn mine_time(reg: Registry, block_id: u16, tool_item: u16) -> f32 {
+    let bd = reg.blocks[block_id.to_u64()]
+    if bd.hardness < 0.0f32 { return -1.0f32 }
+    if bd.kind == KIND_LIQUID { return -1.0f32 }
+    if bd.hardness <= 0.0f32 { return 0.05f32 }
+    let speed: f32 = 1.0f32
+    let cls = block_tool_class(reg, block_id)
+    if tool_item != 0u16 {
+        let td = reg.items[tool_item.to_u64()]
+        if cls != 0u8 && td.tool_kind == cls { speed = tier_speed(td.tier) }
+    }
+    let can = can_harvest(reg, block_id, tool_item)
+    let factor = if can { 1.5f32 } else { 5.0f32 }
+    bd.hardness * factor / speed
+}
+
+/// Applies 1 durability damage. Returns true when the tool breaks.
+pub fn tool_wear(reg: Registry, s: Stack) -> bool {
+    if s.item == 0u16 { return false }
+    let md = reg.items[s.item.to_u64()].max_damage
+    if md == 0u16 { return false }
+    if s.dmg + 1u16 >= md { return true }
+    false
+}
+
+/// Rolls the block's loot table into `out`.
+pub fn roll_block_drops(reg: Registry, block_id: u16, mut out: Vec<Stack>, mut r: Rng) {
+    let bi = block_id.to_u64()
+    if bi >= reg.drops.len() { return }
+    let list = reg.drops[bi]
+    let i: u64 = 0u64
+    while i < list.len() {
+        let d = list[i]
+        if d.item != 65535u16 && rng_chance(mut r, d.chance) {
+            let span = if d.max > d.min { (d.max - d.min).to_u64() + 1u64 } else { 1u64 }
+            let n = d.min.to_u16() + rng_below(mut r, span).to_u16()
+            if n > 0u16 { out.push(Stack { item: d.item, count: n, dmg: 0u16 }) }
+        }
+        i = i + 1u64
+    }
+}
+
+// ---------------------------------------------------------------- armor & food
+
+fn armor_material_points(nm: str) -> (i32, i32, i32, i32) {
+    // helmet, chest, legs, boots
+    if nm == "turtle_helmet" { return (2i32, 0i32, 0i32, 0i32) }
+    if str_has(nm, "leather_") { return (1i32, 3i32, 2i32, 1i32) }
+    if str_has(nm, "chainmail_") { return (2i32, 5i32, 4i32, 1i32) }
+    if str_has(nm, "iron_") { return (2i32, 6i32, 5i32, 2i32) }
+    if str_has(nm, "golden_") { return (2i32, 5i32, 3i32, 1i32) }
+    if str_has(nm, "diamond_") { return (3i32, 8i32, 6i32, 3i32) }
+    if str_has(nm, "netherite_") { return (3i32, 8i32, 6i32, 3i32) }
+    (0i32, 0i32, 0i32, 0i32)
+}
+
+pub fn armor_points(reg: Registry, item: u16) -> i32 {
+    if item == 0u16 { return 0i32 }
+    let d = reg.items[item.to_u64()]
+    if d.armor_slot == 0u8 { return 0i32 }
+    let p = armor_material_points(d.name)
+    if d.armor_slot == 1u8 { return p.0 }
+    if d.armor_slot == 2u8 { return p.1 }
+    if d.armor_slot == 3u8 { return p.2 }
+    if d.armor_slot == 4u8 { return p.3 }
+    0i32
+}
+
+pub fn armor_total(inv: Inv, reg: Registry) -> i32 {
+    let total: i32 = 0i32
+    let i: i32 = 0i32
+    while i < 4i32 {
+        let s = inv.slots[(SLOT_ARMOR + i).to_u64()]
+        if s.count > 0u16 { total = total + armor_points(reg, s.item) }
+        i = i + 1i32
+    }
+    total
+}
+
+// ---------------------------------------------------------------- furnace
+
+@derive(Copy)
+pub struct Furnace {
+    pub input: Stack
+    pub fuel: Stack
+    pub output: Stack
+    pub burn: f32
+    pub burn_max: f32
+    pub cook: f32
+    pub xp: f32
+}
+
+pub fn furnace_new() -> Furnace {
+    Furnace { input: stack_empty(), fuel: stack_empty(), output: stack_empty(), burn: 0.0f32, burn_max: 0.0f32, cook: 0.0f32, xp: 0.0f32 }
+}
+
+pub fn fuel_ticks(reg: Registry, item: u16) -> u32 {
+    if item == 0u16 { return 0u32 }
+    let nm = reg.items[item.to_u64()].name
+    if nm == "coal" || nm == "charcoal" { return 1600u32 }
+    if nm == "coal_block" { return 16000u32 }
+    if nm == "lava_bucket" { return 20000u32 }
+    if nm == "blaze_rod" { return 2400u32 }
+    if nm == "dried_kelp_block" { return 4000u32 }
+    if nm == "bamboo" || nm == "scaffolding" { return 50u32 }
+    if nm == "stick" || nm == "bowl" || nm == "sapling" { return 100u32 }
+    if str_has(nm, "sapling") || str_has(nm, "button") || str_has(nm, "pressure_plate") { return 100u32 }
+    if str_has(nm, "planks") || nm == "crafting_table" || nm == "chest" || nm == "barrel" || nm == "bookshelf" || nm == "composter" || nm == "lectern" || nm == "note_block" || nm == "jukebox" || nm == "fletching_table" || nm == "cartography_table" || nm == "smithing_table" || nm == "loom" { return 300u32 }
+    if str_has(nm, "log") || str_has(nm, "_wood") || str_has(nm, "fence") || str_has(nm, "door") { return 300u32 }
+    if str_has(nm, "wooden_") { return 200u32 }
+    if str_has(nm, "slab") && (str_has(nm, "oak") || str_has(nm, "spruce") || str_has(nm, "birch") || str_has(nm, "jungle") || str_has(nm, "acacia") || str_has(nm, "dark_oak") || str_has(nm, "mangrove") || str_has(nm, "cherry") || str_has(nm, "bamboo") || str_has(nm, "crimson") || str_has(nm, "warped")) { return 150u32 }
+    0u32
+}
+
+/// Index into reg.recipes of the smelting recipe for item, or -1.
+pub fn furnace_smelt(reg: Registry, item: u16) -> i64 {
+    if item == 0u16 { return -1i64 }
+    let r: u64 = 0u64
+    while r < reg.recipes.len() {
+        let rc = reg.recipes[r]
+        if rc.kind == 2u8 && rc.ings.len() > 0u64 {
+            if ing_has(rc.ings[0u64], item) { return r.to_i64() }
+        }
+        r = r + 1u64
+    }
+    -1i64
+}
+
+pub fn furnace_tick(mut f: Furnace, reg: Registry, dt: f32) {
+    let ri = if f.input.count > 0u16 { furnace_smelt(reg, f.input.item) } else { -1i64 }
+    let can: bool = false
+    if ri >= 0i64 {
+        let rc = reg.recipes[ri.to_u64()]
+        if f.output.count == 0u16 {
+            can = true
+        } else if f.output.item == rc.result {
+            let mx = reg.items[rc.result.to_u64()].max_stack.to_u16()
+            if f.output.count + rc.count.to_u16() <= mx { can = true }
+        }
+    }
+    if f.burn <= 0.0f32 && can && f.fuel.count > 0u16 {
+        let ft = fuel_ticks(reg, f.fuel.item)
+        if ft > 0u32 {
+            f.burn = ft.to_f32()
+            f.burn_max = f.burn
+            f.fuel.count = f.fuel.count - 1u16
+            if f.fuel.count == 0u16 { f.fuel = stack_empty() }
+        }
+    }
+    if f.burn > 0.0f32 {
+        f.burn = f.burn - dt
+        if f.burn < 0.0f32 { f.burn = 0.0f32 }
+        if can {
+            let rc = reg.recipes[ri.to_u64()]
+            let ct = if rc.time > 0u16 { rc.time.to_f32() } else { 200.0f32 }
+            f.cook = f.cook + dt
+            if f.cook >= ct {
+                f.cook = 0.0f32
+                f.input.count = f.input.count - 1u16
+                if f.input.count == 0u16 { f.input = stack_empty() }
+                if f.output.count == 0u16 {
+                    f.output = Stack { item: rc.result, count: rc.count.to_u16(), dmg: 0u16 }
+                } else {
+                    f.output.count = f.output.count + rc.count.to_u16()
+                }
+                f.xp = f.xp + rc.xp
+            }
+        } else {
+            f.cook = 0.0f32
+        }
+    } else {
+        f.cook = 0.0f32
+    }
+}

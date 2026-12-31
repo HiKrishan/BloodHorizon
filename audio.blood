@@ -1,0 +1,317 @@
+// audio.blood - sound effects and music through the Windows MCI waveaudio driver.
+//
+// MCI takes file paths instead of raw pointers, which makes it a natural fit for Blood:
+// every lane is an alias (s0..s11) that opens a WAV, plays it asynchronously and is reused.
+// The waveaudio driver ignores `setaudio volume`, so quieter sounds are cached as
+// sample-scaled copies of the original WAV in saves/cache/.
+namespace bloodhorizon
+
+pub const AUDIO_LANES: u64 = 12
+
+pub struct AudioLane {
+    pub alias: str
+    pub open: bool
+    pub busy_until: u64
+}
+
+pub struct Audio {
+    pub enabled: bool
+    pub base: str
+    pub cache: str
+    pub master: u8
+    pub music_vol: u8
+    pub sfx_vol: u8
+    pub lanes: Vec<AudioLane>
+    pub next_lane: u64
+    pub rng: u64
+    pub mode: u8
+    pub music_open: bool
+    pub music_event: str
+    pub music_wav: str
+    pub music_started: u64
+    pub next_music_ms: u64
+}
+
+pub fn audio_new(base: str, cache: str) -> Audio {
+    let lanes = Vec.new<AudioLane>()
+    let i: u64 = 0u64
+    while i < AUDIO_LANES {
+        lanes.push(AudioLane { alias: "s${i}", open: false, busy_until: 0u64 })
+        i = i + 1u64
+    }
+    Audio {
+        enabled: true,
+        base: base.clone(),
+        cache: cache.clone(),
+        master: 8u8,
+        music_vol: 6u8,
+        sfx_vol: 8u8,
+        lanes,
+        next_lane: 0u64,
+        rng: 0x1234ABCD9876FEDCu64,
+        mode: 0u8,
+        music_open: false,
+        music_event: "",
+        music_wav: "",
+        music_started: 0u64,
+        next_music_ms: 0u64,
+    }
+}
+
+@overflow(wrap)
+fn aud_rand(mut a: Audio) -> u64 {
+    a.rng = a.rng * 6364136223846793005u64 + 1442695040888963407u64
+    a.rng ^ (a.rng >> 29u64)
+}
+
+fn mci_cmd(cmd: str) -> u32 needs { Winmm, std.mem.Arena } {
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(cmd) ?? c""
+        let buf = Vec.filled<u8>(64u64, 0u8)
+        let sl = buf.slice_mut(0u64, 64u64)
+        Winmm.mci_send_string_a(c, mut sl, 63u32, 0u64)
+    }
+}
+
+fn mci_query(cmd: str) -> str needs { Winmm, std.mem.Arena } {
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(cmd) ?? c""
+        let buf = Vec.filled<u8>(64u64, 0u8)
+        let sl = buf.slice_mut(0u64, 64u64)
+        let rc = Winmm.mci_send_string_a(c, mut sl, 63u32, 0u64)
+        if rc != 0u32 {
+            ""
+        } else {
+            let b = std.bytes.Bytes.new()
+            let i: u64 = 0u64
+            while i < 64u64 && buf[i] != 0u8 {
+                b.push_byte(buf[i])
+                i = i + 1u64
+            }
+            b.to_str() ?? ""
+        }
+    }
+}
+
+fn data_length(bytes: [u8]) -> u64 {
+    let n: u64 = bytes.len()
+    if n < 44u64 { return n - 44u64 }
+    let i: u64 = 12u64
+    while i + 8u64 <= n {
+        let b0 = bytes[i].to_u64()
+        let b1 = bytes[i + 1u64].to_u64()
+        let b2 = bytes[i + 2u64].to_u64()
+        let b3 = bytes[i + 3u64].to_u64()
+        let id = b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64)
+        let sz = bytes[i + 4u64].to_u64() | (bytes[i + 5u64].to_u64() << 8u64) | (bytes[i + 6u64].to_u64() << 16u64) | (bytes[i + 7u64].to_u64() << 24u64)
+        if id == 0x61746164u64 { return sz }
+        i = i + 8u64 + sz + (sz % 2u64)
+    }
+    n - 44u64
+}
+
+fn wav_duration_ms(bytes: [u8]) -> u64 {
+    let n: u64 = bytes.len()
+    if n < 44u64 { return 400u64 }
+    let sz = data_length(bytes)
+    let ms = sz / 44u64
+    if ms < 50u64 { 50u64 } else { ms + 40u64 }
+}
+
+/// Returns the path of a cached, sample-scaled copy of the WAV for volume bucket 1..8.
+/// Bucket 8 is the original file. Returns the original path on failure.
+fn scaled_wav(mut a: Audio, rel_wav: str, bucket: u8) -> str needs { std.sys.Fs } {
+    let orig = "${a.base}/${rel_wav}"
+    if bucket >= 8u8 { return orig }
+    let h = hash_str(rel_wav)
+    let dest = "${a.cache}/v${bucket}_${h}.wav"
+    if file_exists(dest) { return dest }
+    let raw = std.sys.Fs.read(orig) ?? Vec.new<u8>()
+    let n: u64 = raw.len()
+    if n < 46u64 { return orig }
+    let data_sz = data_length(raw)
+    let data_off = n - data_sz
+    let i: u64 = data_off
+    let scale_i = bucket.to_i32()
+    while i + 1u64 < n {
+        let lo = raw[i].to_i32()
+        let hi = raw[i + 1u64].to_i16().to_i32()
+        let s = (hi * 256i32 + lo) * scale_i / 8i32
+        let out16 = std.num.clamp(s, -32768i32, 32767i32)
+        raw[i] = (out16 & 255i32).to_u8()
+        raw[i + 1u64] = ((out16 >> 8i32) & 255i32).to_u8()
+        i = i + 2u64
+    }
+    let ok = try { std.sys.Fs.write(dest, raw)?; true } catch { _ => false }
+    if ok { dest } else { orig }
+}
+
+fn volume_bucket(level: u8, vol: f32) -> u8 {
+    let f = (level.to_f32() / 8.0f32) * vol
+    let b = (f * 8.0f32 + 0.5f32).to_i32()
+    if b <= 0i32 { 0u8 } else if b >= 8i32 { 8u8 } else { b.to_u8() }
+}
+
+/// Plays a sound event (e.g. "block.stone.break") with an additional event volume.
+pub fn audio_play(mut a: Audio, reg: Registry, event: str, ev_vol: f32, now: u64) needs { std.sys.Fs, Winmm, std.mem.Arena } {
+    if !a.enabled || a.master == 0u8 || a.sfx_vol == 0u8 { return }
+    let eid: u16 = 0u16
+    let found_ev = false
+    if reg.sound_ids.lookup(event) is .Some(e) {
+        eid = e
+        found_ev = true
+    }
+    if !found_ev { return }
+    let cnt = reg.sound_events[eid.to_u64()].len()
+    if cnt == 0u64 { return }
+    // weighted pick
+    let total: f32 = 0.0f32
+    let i: u64 = 0u64
+    while i < cnt { total = total + reg.sound_events[eid.to_u64()][i].weight; i = i + 1u64 }
+    if total <= 0.0f32 { total = 1.0f32 }
+    let t = (aud_rand(mut a) >> 40u64).to_f32() / 16777216.0f32 * total
+    let acc: f32 = 0.0f32
+    let picked: u64 = cnt - 1u64
+    let j: u64 = 0u64
+    while j < cnt {
+        acc = acc + reg.sound_events[eid.to_u64()][j].weight
+        if t <= acc { picked = j; break }
+        j = j + 1u64
+    }
+    let wav = reg.sound_events[eid.to_u64()][picked].wav.clone()
+    let wv = reg.sound_events[eid.to_u64()][picked].volume
+    let bucket = volume_bucket(a.master, ev_vol * wv * a.sfx_vol.to_f32() / 8.0f32)
+    if bucket == 0u8 { return }
+    let path = scaled_wav(mut a, wav, bucket)
+    // find a free lane; otherwise steal the next lane round-robin
+    let lanes_n = a.lanes.len()
+    let lane_idx: u64 = a.next_lane % lanes_n
+    let k: u64 = 0u64
+    while k < lanes_n {
+        let idx = (a.next_lane + k) % lanes_n
+        if !a.lanes[idx].open || now >= a.lanes[idx].busy_until {
+            lane_idx = idx
+            break
+        }
+        k = k + 1u64
+    }
+    a.next_lane = (lane_idx + 1u64) % lanes_n
+    let alias = a.lanes[lane_idx].alias.clone()
+    if a.lanes[lane_idx].open {
+        let _ = mci_cmd("close ${alias}")
+    }
+    let rc = mci_cmd("open \"${path}\" type waveaudio alias ${alias}")
+    if rc != 0u32 {
+        a.lanes[lane_idx].open = false
+        return
+    }
+    a.lanes[lane_idx].open = true
+    let rc2 = mci_cmd("play ${alias}")
+    if rc2 != 0u32 {
+        let _ = mci_cmd("close ${alias}")
+        a.lanes[lane_idx].open = false
+        return
+    }
+    let bytes = std.sys.Fs.read(path) ?? Vec.new<u8>()
+    let dur = wav_duration_ms(bytes) + 60u64
+    a.lanes[lane_idx].busy_until = now + dur
+}
+
+fn music_allowed(event: str, mode: u8) -> bool {
+    if mode == 1u8 { return event == "music.menu" }
+    if mode == 2u8 {
+        if event == "music.game" { return true }
+        if event == "music.overworld" { return true }
+        if event.starts_with("music.overworld.") { return true }
+        return false
+    }
+    false
+}
+
+fn audio_stop_music(mut a: Audio) needs { Winmm, std.mem.Arena } {
+    if a.music_open {
+        let _ = mci_cmd("stop bgm")
+        let _ = mci_cmd("close bgm")
+        a.music_open = false
+    }
+}
+
+fn audio_start_track(mut a: Audio, event: str, wav: str, now: u64) needs { std.sys.Fs, Winmm, std.mem.Arena } {
+    audio_stop_music(mut a)
+    let bucket = volume_bucket(a.master, a.music_vol.to_f32() / 8.0f32)
+    if bucket == 0u8 {
+        a.music_open = false
+        return
+    }
+    let path = scaled_wav(mut a, wav, bucket)
+    let rc = mci_cmd("open \"${path}\" type waveaudio alias bgm")
+    if rc != 0u32 { a.music_open = false; return }
+    let rc2 = mci_cmd("play bgm")
+    if rc2 != 0u32 {
+        let _ = mci_cmd("close bgm")
+        a.music_open = false
+        return
+    }
+    a.music_open = true
+    a.music_event = event.clone()
+    a.music_wav = wav.clone()
+    a.music_started = now
+}
+
+/// Switches audio mode: 0 = silent, 1 = menu music, 2 = in-game music.
+pub fn audio_set_mode(mut a: Audio, mode: u8, now: u64) needs { Winmm, std.mem.Arena } {
+    if a.mode == mode { return }
+    a.mode = mode
+    audio_stop_music(mut a)
+    if mode == 1u8 {
+        a.next_music_ms = now + 300u64
+    } else if mode == 2u8 {
+        a.next_music_ms = now + 4000u64
+    }
+}
+
+fn audio_restart_music(mut a: Audio, now: u64) needs { std.sys.Fs, Winmm, std.mem.Arena } {
+    if a.music_open && a.music_wav.len() > 0u64 {
+        let ev = a.music_event.clone()
+        let w = a.music_wav.clone()
+        audio_start_track(mut a, ev, w, now)
+    }
+}
+
+pub fn audio_set_volumes(mut a: Audio, master: u8, music: u8, sfx: u8, now: u64) needs { std.sys.Fs, Winmm, std.mem.Arena } {
+    let music_changed = music != a.music_vol || master != a.master
+    a.master = master
+    a.music_vol = music
+    a.sfx_vol = sfx
+    if music_changed { audio_restart_music(mut a, now) }
+}
+
+pub fn audio_update(mut a: Audio, reg: Registry, now: u64) needs { std.sys.Fs, Winmm, std.mem.Arena } {
+    if !a.enabled { return }
+    let mode = a.mode
+    if mode == 0u8 { return }
+    if a.music_open {
+        let st = mci_query("status bgm mode")
+        if st != "playing" {
+            let _ = mci_cmd("close bgm")
+            a.music_open = false
+            let gap = 20000u64 + (aud_rand(mut a) % 40000u64)
+            a.next_music_ms = now + gap
+        }
+        return
+    }
+    if now < a.next_music_ms { return }
+    let cnt = reg.music.len()
+    if cnt == 0u64 { return }
+    let k: u64 = 0u64
+    let picked: u64 = cnt
+    while k < 24u64 {
+        let idx = aud_rand(mut a) % cnt
+        if music_allowed(reg.music[idx].event, mode) { picked = idx; break }
+        k = k + 1u64
+    }
+    if picked >= cnt { return }
+    let ev = reg.music[picked].event.clone()
+    let wav = reg.music[picked].wav.clone()
+    audio_start_track(mut a, ev, wav, now)
+}

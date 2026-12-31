@@ -1,0 +1,279 @@
+// game.blood - shared game state struct and small helpers.
+namespace bloodhorizon
+
+pub const MODE_TITLE: u8 = 0
+pub const MODE_WORLDS: u8 = 1
+pub const MODE_CREATE: u8 = 2
+pub const MODE_LOADING: u8 = 3
+pub const MODE_GAME: u8 = 4
+pub const MODE_MC: u8 = 7
+
+pub const SCR_NONE: u8 = 0
+pub const SCR_PAUSE: u8 = 1
+pub const SCR_INV: u8 = 2
+pub const SCR_TABLE: u8 = 3
+pub const SCR_FURNACE: u8 = 4
+pub const SCR_DEATH: u8 = 5
+pub const SCR_SETTINGS: u8 = 6
+
+// virtual item slot ids used by container clicks
+pub const VSLOT_FURNACE_IN: i32 = 60
+pub const VSLOT_FURNACE_FUEL: i32 = 61
+pub const VSLOT_FURNACE_OUT: i32 = 62
+
+pub struct Game {
+    pub reg: Registry
+    pub gfx: Gfx
+    pub audio: Audio
+    pub root: str
+    pub now: u64
+    pub last_now: u64
+    pub dt: f32
+    pub frame: u64
+    pub mode: u8
+    pub screen: u8
+    pub prev_screen: u8
+    // world
+    pub w: World
+    pub has_world: bool
+    pub world_name: str
+    pub world_disp: str
+    // player
+    pub px: f32
+    pub py: f32
+    pub pz: f32
+    pub vx: f32
+    pub vy: f32
+    pub vz: f32
+    pub yaw: f32
+    pub pitch: f32
+    pub on_ground: bool
+    pub in_water: bool
+    pub head_in_water: bool
+    pub sprint: bool
+    pub sneak: bool
+    pub health: f32
+    pub max_health: f32
+    pub food: f32
+    pub saturation: f32
+    pub exhaustion: f32
+    pub xp: f32
+    pub xp_level: i32
+    pub inv: Inv
+    pub spawn_x: f32
+    pub spawn_y: f32
+    pub spawn_z: f32
+    pub time_ticks: f64
+    pub fall_start_y: f32
+    pub air: f32
+    pub drown_t: f32
+    // combat / actions
+    pub attack_cd: f32
+    pub eat_t: f32
+    pub eating: bool
+    pub swing_t: f32
+    pub step_dist: f32
+    pub regen_t: f32
+    pub starve_t: f32
+    // mining
+    pub mine_x: i32
+    pub mine_y: i32
+    pub mine_z: i32
+    pub mine_progress: f32
+    pub mine_active: bool
+    pub mine_sound_t: f32
+    pub target_hit: RayHit
+    // entities
+    pub mobs: Vec<Mob>
+    pub items: Vec<ItemEnt>
+    pub furnaces: Vec<Furnace>
+    pub furnace_keys: Vec<u64>
+    pub open_furnace: i64
+    pub mob_spawn_t: f32
+    // input / ui
+    pub keys_down: Vec<bool>
+    pub keys_prev: Vec<bool>
+    pub mouse_x: i32
+    pub mouse_y: i32
+    pub mouse_gx: f32
+    pub mouse_gy: f32
+    pub look_dx: f32
+    pub look_dy: f32
+    pub mouse_locked: bool
+    pub lock_skip: i32
+    pub cursor_hidden: bool
+    pub lmb: bool
+    pub rmb: bool
+    pub lmb_prev: bool
+    pub rmb_prev: bool
+    pub lmb_press: bool
+    pub rmb_press: bool
+    pub lmb_release: bool
+    pub rmb_release: bool
+    pub rmb_hold: f32
+    pub craft_size: i32
+    pub text_name: str
+    pub text_seed: str
+    pub focus_field: i32
+    pub scroll_worlds: i32
+    pub drag_slider: i32
+    // settings
+    pub set_render_dist: i32
+    pub set_fov: i32
+    pub set_sens: i32
+    pub set_gui_scale: i32
+    pub set_master: i32
+    pub set_music: i32
+    pub set_sfx: i32
+    pub set_bob: bool
+    // hud / fx
+    pub show_debug: bool
+    pub show_hud: bool
+    pub show_help: bool
+    pub msg_text: str
+    pub msg_time: f32
+    pub item_name: str
+    pub item_name_time: f32
+    pub hurt_flash: f32
+    pub hurt_dir: f32
+    pub rng: Rng
+    pub load_cx: i32
+    pub load_cz: i32
+    pub load_total: i32
+    pub load_done: i32
+    pub load_radius: i32
+    pub stream_t: f32
+    pub remesh_t: f32
+    pub last_chunk_cx: i32
+    pub last_chunk_cz: i32
+    pub fps: f32
+    pub fps_acc: u32
+    pub fps_t: u64
+    pub ticks: u64
+    pub death_cause: str
+    pub save_t: f32
+    pub world_list: Vec<str>
+    pub world_names: Vec<str>
+    pub mc_dirs: Vec<str>
+    pub mc_labels: Vec<str>
+    pub scroll_mc: i32
+    pub auto_gui: i32
+    pub walk_dist: f32
+    pub bob_phase: f32
+    pub day_light: f32
+    pub fade: f32
+    pub load_t: u64
+    // automation / test hooks
+    pub auto: bool
+    pub auto_mode: str
+    pub auto_step: i32
+    pub auto_frames: i64
+    pub auto_limit: i64
+    pub auto_shot: str
+    pub auto_quit: bool
+    pub auto_warp: bool
+    pub auto_time: f32
+    pub auto_view: i32
+    pub shot_request: bool
+}
+
+pub fn key_down(vk: i32) -> bool needs { User32 } {
+    User32.get_async_key_state(vk) < 0i16
+}
+
+pub fn win_focused(hwnd: u64) -> bool needs { User32 } {
+    User32.get_foreground_window() == hwnd
+}
+
+pub fn now_ms() -> u64 needs { Kernel32 } {
+    Kernel32.get_tick_count64()
+}
+
+pub fn game_msg(mut g: Game, text: str) {
+    g.msg_text = text.clone()
+    g.msg_time = 4.0f32
+}
+
+pub fn apply_gui_scale(mut g: Game) {
+    let auto = gfx_auto_scale(g.gfx.w, g.gfx.h)
+    g.auto_gui = auto
+    let s = if g.set_gui_scale <= 0i32 { auto } else { g.set_gui_scale }
+    g.gfx.gui_scale = s
+    g.gfx.gui_w = g.gfx.w / s
+    g.gfx.gui_h = g.gfx.h / s
+}
+
+pub fn save_path(g: Game, file: str) -> str {
+    "${g.root}/saves/${g.world_name}/${file}"
+}
+
+pub fn game_new(move reg: Registry, move gfx: Gfx, move audio: Audio, move root: str) -> Game {
+    let g = Game {
+        reg, gfx, audio, root,
+        now: 0u64, last_now: 0u64, dt: 0.016f32, frame: 0u64,
+        mode: MODE_TITLE, screen: SCR_NONE, prev_screen: SCR_NONE,
+        w: world_new(0u64, reg),
+        has_world: false,
+        world_name: "", world_disp: "",
+        px: 0.5f32, py: 80.0f32, pz: 0.5f32,
+        vx: 0.0f32, vy: 0.0f32, vz: 0.0f32,
+        yaw: 0.0f32, pitch: 0.0f32,
+        on_ground: false, in_water: false, head_in_water: false,
+        sprint: false, sneak: false,
+        health: 20.0f32, max_health: 20.0f32, food: 20.0f32, saturation: 5.0f32, exhaustion: 0.0f32,
+        xp: 0.0f32, xp_level: 0i32,
+        inv: inv_new(),
+        spawn_x: 0.5f32, spawn_y: 80.0f32, spawn_z: 0.5f32,
+        time_ticks: 1000.0f64, fall_start_y: 80.0f32, air: 15.0f32, drown_t: 0.0f32,
+        attack_cd: 0.0f32, eat_t: 0.0f32, eating: false, swing_t: 0.0f32, step_dist: 0.0f32,
+        regen_t: 0.0f32, starve_t: 0.0f32,
+        mine_x: 0i32, mine_y: 0i32, mine_z: 0i32, mine_progress: 0.0f32, mine_active: false, mine_sound_t: 0.0f32,
+        target_hit: ray_miss(),
+        mobs: Vec.new<Mob>(),
+        items: Vec.new<ItemEnt>(),
+        furnaces: Vec.new<Furnace>(),
+        furnace_keys: Vec.new<u64>(),
+        open_furnace: -1i64,
+        mob_spawn_t: 1.0f32,
+        keys_down: Vec.filled<bool>(256u64, false),
+        keys_prev: Vec.filled<bool>(256u64, false),
+        mouse_x: 0i32, mouse_y: 0i32, mouse_gx: 0.0f32, mouse_gy: 0.0f32,
+        look_dx: 0.0f32, look_dy: 0.0f32,
+        mouse_locked: false, lock_skip: 0i32, cursor_hidden: false,
+        lmb: false, rmb: false, lmb_prev: false, rmb_prev: false,
+        lmb_press: false, rmb_press: false, lmb_release: false, rmb_release: false,
+        rmb_hold: 0.0f32,
+        craft_size: 2i32,
+        text_name: "", text_seed: "", focus_field: 0i32, scroll_worlds: 0i32, drag_slider: 0i32,
+        set_render_dist: 8i32,
+        set_fov: 70i32,
+        set_sens: 100i32,
+        set_gui_scale: 0i32,
+        set_master: 80i32,
+        set_music: 60i32,
+        set_sfx: 80i32,
+        set_bob: true,
+        show_debug: false, show_hud: true, show_help: true,
+        msg_text: "", msg_time: 0.0f32,
+        item_name: "", item_name_time: 0.0f32,
+        hurt_flash: 0.0f32, hurt_dir: 0.0f32,
+        rng: rng_new(1234567u64),
+        load_cx: 0i32, load_cz: 0i32, load_total: 1i32, load_done: 0i32, load_radius: 4i32,
+        stream_t: 0.0f32, remesh_t: 0.0f32,
+        last_chunk_cx: 999999i32, last_chunk_cz: 999999i32,
+        fps: 60.0f32, fps_acc: 0u32, fps_t: 0u64,
+        ticks: 0u64,
+        death_cause: "",
+        save_t: 0.0f32,
+        world_list: Vec.new<str>(),
+        world_names: Vec.new<str>(),
+        mc_dirs: Vec.new<str>(),
+        mc_labels: Vec.new<str>(),
+        scroll_mc: 0i32,
+        auto_gui: 2i32,
+        walk_dist: 0.0f32, bob_phase: 0.0f32, day_light: 1.0f32, fade: 1.0f32, load_t: 0u64,
+        auto: false, auto_mode: "", auto_step: 0i32, auto_frames: 0i64, auto_limit: 0i64,
+        auto_shot: "", auto_quit: false, auto_warp: false, auto_time: 0.0f32, auto_view: 0i32, shot_request: false,
+    }
+    g
+}

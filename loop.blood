@@ -1,0 +1,1041 @@
+// loop.blood - frame loop: input polling, loading, chunk streaming, simulation and frame dispatch.
+namespace bloodhorizon
+
+// ---------------------------------------------------------------- loading
+
+pub fn begin_loading(mut g: Game) {
+    g.mode = MODE_LOADING
+    g.screen = SCR_NONE
+    g.fade = 1.0f32
+    g.load_cx = floor_div(floor_i32(g.px), 16i32)
+    g.load_cz = floor_div(floor_i32(g.pz), 16i32)
+    g.load_radius = 3i32
+    let side = g.load_radius * 2i32 + 1i32
+    g.load_total = side * side
+    g.load_done = 0i32
+    g.load_t = g.now
+    g.last_chunk_cx = 999999i32
+    g.last_chunk_cz = 999999i32
+    g.stream_t = 0.0f32
+    g.items = Vec.new<ItemEnt>()
+    g.mine_active = false
+    g.mine_progress = 0.0f32
+    g.eating = false
+    g.eat_t = 0.0f32
+    g.time_ticks = g.time_ticks
+}
+
+/// Advances loading by a small time-budgeted step. Returns true on the frame loading finishes.
+pub fn loading_step(mut g: Game) -> bool needs { Kernel32, Winmm, std.mem.Arena } {
+    let t0 = now_ms()
+    let side = g.load_radius * 2i32 + 1i32
+    let total = side * side
+    if g.load_done < total {
+        while g.load_done < total {
+            let k = g.load_done
+            let dx = k % side - g.load_radius
+            let dz = k / side - g.load_radius
+            let cx = g.load_cx + dx
+            let cz = g.load_cz + dz
+            let ci = world_ensure_chunk(mut g.w, g.reg, cx, cz)
+            if ci >= 0i64 { world_mesh_chunk(mut g.w, g.reg, ci.to_u64()) }
+            g.load_done = g.load_done + 1i32
+            if now_ms() - t0 > 20u64 { break }
+        }
+        return false
+    }
+    // all chunks generated: finish remeshing the dirty ones inside the load square
+    let n = g.w.chunks.len()
+    let remaining: i32 = 0i32
+    let i: u64 = 0u64
+    while i < n {
+        if g.w.chunks[i].blocks.len() > 0u64 && g.w.chunks[i].dirty {
+            let adx = g.w.chunks[i].cx - g.load_cx
+            let adz = g.w.chunks[i].cz - g.load_cz
+            let ax = if adx < 0i32 { -adx } else { adx }
+            let az = if adz < 0i32 { -adz } else { adz }
+            if ax <= g.load_radius && az <= g.load_radius {
+                world_mesh_chunk(mut g.w, g.reg, i)
+                remaining = remaining + 1i32
+                if now_ms() - t0 > 14u64 { break }
+            }
+        }
+        i = i + 1u64
+    }
+    if remaining == 0i32 {
+        g.mode = MODE_GAME
+        g.screen = SCR_NONE
+        g.fade = 1.0f32
+        g.load_t = g.now
+        g.save_t = 0.0f32
+        g.mob_spawn_t = 2.0f32
+        g.stream_t = 0.0f32
+        g.last_chunk_cx = 999999i32
+        g.last_chunk_cz = 999999i32
+        audio_set_mode(mut g.audio, 2u8, g.now)
+        return true
+    }
+    false
+}
+
+// ---------------------------------------------------------------- chunk streaming
+
+fn free_chunk_slot(mut w: World, idx: u64) {
+    let cx = w.chunks[idx].cx
+    let cz = w.chunks[idx].cz
+    let _ = w.chunk_idx.remove(ckey(cx, cz))
+    w.chunks[idx].blocks = Vec.new<u16>()
+    w.chunks[idx].light = Vec.new<u8>()
+    w.chunks[idx].biomes = Vec.new<u8>()
+    w.chunks[idx].mesh = mesh_new()
+    w.chunks[idx].trans = mesh_new()
+    w.chunks[idx].dirty = false
+    w.chunks[idx].generated = false
+    w.chunks[idx].max_yo = 0i32
+}
+
+/// Generates missing chunks, remeshes dirty ones and frees far-away chunks. Budgets are chunk counts.
+pub fn stream_chunks(mut g: Game, gen_budget: i32, mesh_budget: i32) needs { Kernel32 } {
+    let pcx = floor_div(floor_i32(g.px), 16i32)
+    let pcz = floor_div(floor_i32(g.pz), 16i32)
+    let r = g.set_render_dist
+    // 1. generate in Chebyshev rings so closer chunks come first
+    let gb = gen_budget
+    let ring = 0i32
+    while ring <= r && gb > 0i32 {
+        let done_ring = false
+        if ring == 0i32 {
+            let cx = pcx; let cz = pcz
+            if g.w.chunk_idx.lookup(ckey(cx, cz)) is .None {
+                let _ = world_ensure_chunk(mut g.w, g.reg, cx, cz)
+                gb = gb - 1i32
+            }
+        } else {
+            let k: i32 = -ring
+            while k <= ring && gb > 0i32 {
+                // top and bottom edges
+                let cs = [(pcx + k, pcz - ring), (pcx + k, pcz + ring), (pcx - ring, pcz + k), (pcx + ring, pcz + k)]
+                let e: i32 = 0i32
+                while e < 4i32 && gb > 0i32 {
+                    let cx = cs[e.to_u64()].0; let cz = cs[e.to_u64()].1
+                    if g.w.chunk_idx.lookup(ckey(cx, cz)) is .None {
+                        let _ = world_ensure_chunk(mut g.w, g.reg, cx, cz)
+                        gb = gb - 1i32
+                        done_ring = true
+                    }
+                    e = e + 1i32
+                }
+                k = k + 1i32
+            }
+        }
+        let _ = done_ring
+        ring = ring + 1i32
+    }
+    // 2. remesh dirty chunks inside the render distance (nearest rings first)
+    let mb = mesh_budget
+    let mr = 0i32
+    while mr <= r && mb > 0i32 {
+        let k: i32 = -mr
+        while k <= mr && mb > 0i32 {
+            let e: i32 = 0i32
+            while e < 4i32 && mb > 0i32 {
+                let cx = if mr == 0i32 { pcx } else if e == 0i32 || e == 1i32 { pcx + k } else { pcx - mr + (if e == 3i32 { 2i32 * mr } else { 0i32 }) }
+                let cz = if mr == 0i32 { pcz } else if e == 0i32 { pcz - mr } else if e == 1i32 { pcz + mr } else { pcz + k }
+                if g.w.chunk_idx.lookup(ckey(cx, cz)) is .Some(ci) {
+                    let idx = ci.to_u64()
+                    if g.w.chunks[idx].dirty {
+                        world_mesh_chunk(mut g.w, g.reg, idx)
+                        mb = mb - 1i32
+                    }
+                }
+                e = e + 1i32
+            }
+            k = k + 1i32
+        }
+        mr = mr + 1i32
+    }
+    // 3. free far chunks (hysteresis of 4 chunks beyond the render distance)
+    let keep = r + 5i32
+    let n = g.w.chunks.len()
+    let i: u64 = 0u64
+    while i < n {
+        if g.w.chunks[i].blocks.len() > 0u64 {
+            let adx = g.w.chunks[i].cx - pcx
+            let adz = g.w.chunks[i].cz - pcz
+            let ax = if adx < 0i32 { -adx } else { adx }
+            let az = if adz < 0i32 { -adz } else { adz }
+            if ax > keep || az > keep {
+                free_chunk_slot(mut g.w, i)
+            }
+        }
+        i = i + 1u64
+    }
+}
+
+// ---------------------------------------------------------------- input
+
+/// Drains the Win32 message queue so Windows keeps treating the window as responsive.
+fn pump_messages(mut g: Game) needs { User32 } {
+    let msg = Msg { hwnd: 0u64, message: 0u32, wparam: 0u64, lparam: 0i64, time: 0u32, pt_x: 0i32, pt_y: 0i32, lprivate: 0u32 }
+    while User32.peek_message(mut msg, g.gfx.hwnd, 0u32, 0u32, 1u32) != 0i32 {
+        if msg.message == 16u32 || msg.message == 2u32 { g.auto_quit = true }
+        let _ = User32.translate_message(msg)
+        let _ = User32.dispatch_message(msg)
+    }
+}
+
+pub fn poll_input(mut g: Game, dt: f32) needs { User32 } {
+    pump_messages(mut g)
+    let hwnd = g.gfx.hwnd
+    let focused = win_focused(hwnd)
+    let i: i32 = 0i32
+    while i < 256i32 {
+        g.keys_down[i.to_u64()] = focused && key_down(i)
+        i = i + 1i32
+    }
+    let cw = g.gfx.w
+    let ch = g.gfx.h
+    let want_lock = g.mode == MODE_GAME && g.has_world && g.screen == SCR_NONE && focused
+    if want_lock {
+        if !g.mouse_locked {
+            g.mouse_locked = true
+            let c = Pt { x: cw / 2i32, y: ch / 2i32 }
+            let _ = User32.client_to_screen(hwnd, mut c)
+            let _ = User32.set_cursor_pos(c.x, c.y)
+            if !g.cursor_hidden {
+                g.cursor_hidden = true
+                while User32.show_cursor(0i32) >= 0i32 { }
+            }
+            g.mouse_x = cw / 2i32
+            g.mouse_y = ch / 2i32
+            g.lock_skip = 3i32
+        } else {
+            if g.lock_skip > 0i32 {
+                // let the cursor warp settle before reading motion, so entering a world never jerks the camera
+                g.lock_skip = g.lock_skip - 1i32
+                let c0 = Pt { x: cw / 2i32, y: ch / 2i32 }
+                let _ = User32.client_to_screen(hwnd, mut c0)
+                let _ = User32.set_cursor_pos(c0.x, c0.y)
+            } else {
+                let pt = Pt { x: 0i32, y: 0i32 }
+                let _ = User32.get_cursor_pos(mut pt)
+                let cp = Pt { x: pt.x, y: pt.y }
+                let _ = User32.screen_to_client(hwnd, mut cp)
+                let dx = cp.x - cw / 2i32
+                let dy = cp.y - ch / 2i32
+                if dx != 0i32 || dy != 0i32 {
+                    let k = 0.14f32 * g.set_sens.to_f32() / 100.0f32
+                    g.look_dx = g.look_dx + dx.to_f32() * k
+                    g.look_dy = g.look_dy + dy.to_f32() * k
+                    let c = Pt { x: cw / 2i32, y: ch / 2i32 }
+                    let _ = User32.client_to_screen(hwnd, mut c)
+                    let _ = User32.set_cursor_pos(c.x, c.y)
+                }
+            }
+            g.mouse_x = cw / 2i32
+            g.mouse_y = ch / 2i32
+        }
+    } else {
+        if g.mouse_locked || g.cursor_hidden {
+            g.mouse_locked = false
+            if g.cursor_hidden {
+                while User32.show_cursor(1i32) < 0i32 { }
+                g.cursor_hidden = false
+            }
+        }
+        let pt = Pt { x: 0i32, y: 0i32 }
+        let _ = User32.get_cursor_pos(mut pt)
+        let cp = Pt { x: pt.x, y: pt.y }
+        let _ = User32.screen_to_client(hwnd, mut cp)
+        g.mouse_x = cp.x
+        g.mouse_y = cp.y
+    }
+    let gs = g.gfx.gui_scale.to_f32()
+    g.mouse_gx = g.mouse_x.to_f32() / gs
+    g.mouse_gy = g.mouse_y.to_f32() / gs
+    let lmb = focused && g.keys_down[VK_LBUTTON.to_u64()]
+    let rmb = focused && g.keys_down[VK_RBUTTON.to_u64()]
+    g.lmb_press = lmb && !g.lmb_prev
+    g.rmb_press = rmb && !g.rmb_prev
+    g.lmb_release = !lmb && g.lmb_prev
+    g.rmb_release = !rmb && g.rmb_prev
+    g.lmb = lmb
+    g.rmb = rmb
+    if rmb { g.rmb_hold = g.rmb_hold + dt } else { g.rmb_hold = 0.0f32 }
+}
+
+// ---------------------------------------------------------------- simulation
+
+fn update_items(mut g: Game, dt: f32) {
+    let n = g.items.len()
+    let i: u64 = 0u64
+    while i < n && i < g.items.len() {
+        let e = g.items[i]
+        if e.pickup_delay > 0.0f32 { e.pickup_delay = e.pickup_delay - dt }
+        item_ent_update(mut e, g.w, g.reg, dt)
+        g.items[i] = e
+        i = i + 1u64
+    }
+    let k: u64 = 0u64
+    while k < g.items.len() {
+        if g.items[k].age > 300.0f32 || g.items[k].y < -70.0f32 {
+            let _ = vec_swap_remove(mut g.items, k)
+        } else {
+            k = k + 1u64
+        }
+    }
+}
+
+fn update_furnaces(mut g: Game, dt: f32) {
+    let n = g.furnaces.len()
+    let i: u64 = 0u64
+    while i < n {
+        let f = g.furnaces[i]
+        furnace_tick(mut f, g.reg, dt)
+        g.furnaces[i] = f
+        i = i + 1u64
+    }
+}
+
+fn update_mobs(mut g: Game, dt: f32, daylight: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    let i: u64 = 0u64
+    while i < g.mobs.len() {
+        let m = g.mobs[i]
+        let dx = m.x - g.px
+        let dz = m.z - g.pz
+        let d2 = dx * dx + dz * dz
+        let far = if mob_hostile(m.kind) { 112.0f32 * 112.0f32 } else { 88.0f32 * 88.0f32 }
+        if d2 > far {
+            let _ = vec_swap_remove(mut g.mobs, i)
+            continue
+        }
+        let ev = mob_update(mut m, g.w, g.reg, g.px, g.py, g.pz, dt, daylight, mut g.rng)
+        g.mobs[i] = m
+        if ev == 1u8 {
+            let ddx = g.px - m.x
+            let ddz = g.pz - m.z
+            let dl = std.f32.sqrt(ddx * ddx + ddz * ddz)
+            let kx = if dl > 0.001f32 { ddx / dl * 4.8f32 } else { 0.0f32 }
+            let kz = if dl > 0.001f32 { ddz / dl * 4.8f32 } else { 0.0f32 }
+            let dmg = mob_dmg(m.kind)
+            player_damage(mut g, dmg, "was slain by a ${mob_name(m.kind)}", kx, kz)
+        } else if ev == 2u8 {
+            // creeper explosion
+            let ex = m.x
+            let ey = m.y + 0.8f32
+            let ez = m.z
+            let _ = vec_swap_remove(mut g.mobs, i)
+            explode_at(mut g, ex, ey, ez, 3.0f32)
+            let ddx = g.px - ex
+            let ddy = g.py + 0.9f32 - ey
+            let ddz = g.pz - ez
+            let dist = std.f32.sqrt(ddx * ddx + ddy * ddy + ddz * ddz)
+            if dist < 7.0f32 {
+                let dmg = clamp_f32((1.0f32 - dist / 14.0f32) * 30.0f32, 0.0f32, 22.0f32)
+                let dl = std.f32.sqrt(ddx * ddx + ddz * ddz)
+                let kx = if dl > 0.01f32 && dist < 6.0f32 { ddx / dl * (1.0f32 - dist / 6.0f32) * 9.0f32 } else { 0.0f32 }
+                let kz = if dl > 0.01f32 && dist < 6.0f32 { ddz / dl * (1.0f32 - dist / 6.0f32) * 9.0f32 } else { 0.0f32 }
+                player_damage(mut g, dmg, "was blown up by a creeper", kx, kz)
+            }
+            let j: u64 = 0u64
+            while j < g.mobs.len() {
+                let mx = g.mobs[j].x - ex
+                let my = g.mobs[j].y - ey
+                let mz = g.mobs[j].z - ez
+                let md = std.f32.sqrt(mx * mx + my * my + mz * mz)
+                if md < 6.0f32 {
+                    g.mobs[j].hp = g.mobs[j].hp - (1.0f32 - md / 12.0f32) * 24.0f32
+                }
+                j = j + 1u64
+            }
+            if g.reg.sound_ids.contains("entity.generic.explode") { play_sfx(mut g, "entity.generic.explode", 1.0f32) }
+            let k: u64 = 0u64
+            while k < g.mobs.len() {
+                if g.mobs[k].hp <= 0.0f32 {
+                    let mk = g.mobs[k].kind
+                    let lx = g.mobs[k].x; let ly = g.mobs[k].y; let lz = g.mobs[k].z
+                    mob_kill_loot(mut g, mk, lx, ly + 0.4f32, lz)
+                    let _ = vec_swap_remove(mut g.mobs, k)
+                } else {
+                    k = k + 1u64
+                }
+            }
+            continue
+        }
+        i = i + 1u64
+    }
+}
+
+fn spawn_mobs(mut g: Game, dt: f32, daylight: f32) {
+    g.mob_spawn_t = g.mob_spawn_t - dt
+    if g.mob_spawn_t > 0.0f32 { return }
+    g.mob_spawn_t = 1.2f32 + rng_range(mut g.rng, 0.0f32, 1.2f32)
+    if g.mobs.len() >= 34u64 { return }
+    let hostile_n: i32 = 0i32
+    let passive_n: i32 = 0i32
+    let i: u64 = 0u64
+    while i < g.mobs.len() {
+        if mob_hostile(g.mobs[i].kind) { hostile_n = hostile_n + 1i32 } else { passive_n = passive_n + 1i32 }
+        i = i + 1u64
+    }
+    let night = daylight < 0.55f32
+    let attempt: i32 = 0i32
+    while attempt < 10i32 {
+        attempt = attempt + 1i32
+        if hostile_n >= 20i32 && passive_n >= 12i32 { return }
+        let ang = rng_range(mut g.rng, 0.0f32, 6.2831853f32)
+        let dist = rng_range(mut g.rng, 16.0f32, 40.0f32)
+        let x = g.px + std.f32.cos(ang) * dist
+        let z = g.pz + std.f32.sin(ang) * dist
+        let bx = floor_i32(x)
+        let bz = floor_i32(z)
+        let cx = floor_div(bx, 16i32)
+        let cz = floor_div(bz, 16i32)
+        if world_find_chunk(g.w, cx, cz) < 0i64 { continue }
+        let top = world_top_y(g.w, bx, bz)
+        if top <= SEA_LEVEL - 2i32 || top >= 315i32 { continue }
+        let ground = world_get_block(g.w, bx, top, bz)
+        let gd = g.reg.blocks[ground.to_u64()]
+        if (gd.flags & BF_SOLID) == 0u16 || (gd.flags & BF_LIQUID) != 0u16 { continue }
+        if world_get_block(g.w, bx, top + 1i32, bz) != 0u16 || world_get_block(g.w, bx, top + 2i32, bz) != 0u16 { continue }
+        let light = world_get_light(g.w, bx, top + 1i32, bz)
+        let dark_ok = light <= 7u8 || night
+        let roll = rng_chance(mut g.rng, if night { 0.7f32 } else { 0.22f32 })
+        let kind: u8 = MOB_PIG
+        let ok = false
+        if roll && dark_ok && hostile_n < 20i32 {
+            let r = rng_below(mut g.rng, 100u64)
+            if r < 34u64 { kind = MOB_ZOMBIE } else if r < 58u64 { kind = MOB_SKELETON } else if r < 80u64 { kind = MOB_CREEPER } else { kind = MOB_SPIDER }
+            ok = true
+            hostile_n = hostile_n + 1i32
+        } else if passive_n < 12i32 && gd.name == "grass_block" && (light >= 8u8 || night) {
+            let r = rng_below(mut g.rng, 100u64)
+            if r < 32u64 { kind = MOB_PIG } else if r < 62u64 { kind = MOB_COW } else if r < 86u64 { kind = MOB_SHEEP } else { kind = MOB_CHICKEN }
+            ok = true
+            passive_n = passive_n + 1i32
+        }
+        if ok {
+            let m = mob_new(kind, x, top.to_f32() + 1.02f32, z)
+            g.mobs.push(m)
+        }
+    }
+}
+
+pub fn game_tick(mut g: Game, dt: f32) needs { User32, Winmm, std.sys.Fs, std.mem.Arena, Kernel32 } {
+    if g.msg_time > 0.0f32 { g.msg_time = g.msg_time - dt; if g.msg_time < 0.0f32 { g.msg_time = 0.0f32 } }
+    // global hotkeys
+    if key_tap(g, VK_F3) { g.show_debug = !g.show_debug }
+    if key_tap(g, VK_F2) { g.shot_request = true }
+    if key_tap(g, 72i32) { g.show_help = !g.show_help }
+    if key_tap(g, VK_F1) { g.show_hud = !g.show_hud }
+    // screen transitions
+    if key_tap(g, VK_ESCAPE) {
+        if g.screen == SCR_NONE {
+            g.screen = SCR_PAUSE
+            g.mine_active = false
+            g.eating = false
+            g.eat_t = 0.0f32
+            let _ = save_world(g)
+            g.save_t = 0.0f32
+        } else if g.screen == SCR_INV || g.screen == SCR_TABLE || g.screen == SCR_FURNACE {
+            ui_close_container(mut g)
+        } else if g.screen == SCR_SETTINGS {
+            g.drag_slider = 0i32
+            let _ = settings_save(g)
+            g.screen = if g.prev_screen == SCR_PAUSE { SCR_PAUSE } else { SCR_NONE }
+        } else if g.screen == SCR_PAUSE {
+            g.screen = SCR_NONE
+        }
+    }
+    // opening / closing containers (E toggles the inventory)
+    if g.screen == SCR_NONE {
+        if key_tap(g, 69i32) {
+            g.craft_size = 2i32
+            g.screen = SCR_INV
+            g.mine_active = false
+            g.eating = false
+            g.eat_t = 0.0f32
+        }
+    } else if g.screen == SCR_INV || g.screen == SCR_TABLE || g.screen == SCR_FURNACE {
+        if key_tap(g, 69i32) { ui_close_container(mut g) }
+    }
+    if g.screen == SCR_NONE {
+        if g.mine_active && !g.lmb { g.mine_active = false; g.mine_progress = 0.0f32 }
+        g.time_ticks = g.time_ticks + dt.to_f64() * 20.0f64
+        g.day_light = sky_brightness(g.time_ticks)
+        player_update(mut g, dt)
+        if g.screen == SCR_NONE {
+            update_mobs(mut g, dt, g.day_light)
+            update_items(mut g, dt)
+            spawn_mobs(mut g, dt, g.day_light)
+        }
+        update_furnaces(mut g, dt)
+        g.stream_t = g.stream_t - dt
+        if g.stream_t <= 0.0f32 {
+            let pcx = floor_div(floor_i32(g.px), 16i32)
+            let pcz = floor_div(floor_i32(g.pz), 16i32)
+            if pcx != g.last_chunk_cx || pcz != g.last_chunk_cz {
+                g.last_chunk_cx = pcx
+                g.last_chunk_cz = pcz
+                stream_chunks(mut g, 3i32, 3i32)
+                g.stream_t = 0.08f32
+            } else {
+                stream_chunks(mut g, 2i32, 2i32)
+                g.stream_t = 0.05f32
+            }
+        }
+        g.save_t = g.save_t + dt
+        if g.save_t >= 60.0f32 {
+            g.save_t = 0.0f32
+            let _ = save_world(g)
+        }
+    }
+    if g.fade > 0.0f32 {
+        g.fade = g.fade - dt * 1.5f32
+        if g.fade < 0.0f32 { g.fade = 0.0f32 }
+    }
+}
+
+// ---------------------------------------------------------------- automation hooks
+
+fn auto_inject_key(mut g: Game, vk: i32) {
+    g.keys_down[vk.to_u64()] = true
+}
+
+/// Drives scripted verification runs. Called after poll_input, before game_tick.
+pub fn auto_tick(mut g: Game) needs { std.sys.Fs, std.sys.Env } {
+    if !g.auto { return }
+    g.auto_frames = g.auto_frames + 1i64
+    if g.auto_mode == "title" {
+        if g.auto_frames == 30i64 && g.auto_shot.len() > 0u64 {
+            g.shot_request = true
+        }
+        if g.auto_frames >= g.auto_limit { g.auto_quit = true }
+        return
+    }
+    if g.auto_mode == "screens" {
+        // Cycles through the menu screens, one screenshot each: worlds, create, settings, pause, death.
+        if g.auto_step == 0 && g.frame >= 4u64 {
+            let wl = worlds_list(g.root)
+            g.world_list = wl.0
+            g.world_names = wl.1
+            g.scroll_worlds = 0i32
+            g.mode = MODE_WORLDS
+            g.auto_step = 1
+            g.auto_time = 0.3f32
+            return
+        }
+        if g.auto_step == 1 || g.auto_step == 2 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                if g.auto_step == 1 {
+                    g.auto_view = 0i32
+                    g.shot_request = true
+                    g.auto_step = 2
+                    g.auto_time = 0.2f32
+                } else {
+                    let found = mc_find_saves()
+                    g.mc_dirs = found.0
+                    g.mc_labels = found.1
+                    g.scroll_mc = 0i32
+                    g.mode = MODE_MC
+                    g.auto_step = 3
+                    g.auto_time = 0.3f32
+                }
+            }
+            return
+        }
+        if g.auto_step == 3 || g.auto_step == 4 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                if g.auto_step == 3 {
+                    g.auto_view = 1i32
+                    g.shot_request = true
+                    g.auto_step = 4
+                    g.auto_time = 0.2f32
+                } else {
+                    g.mode = MODE_CREATE
+                    g.auto_step = 5
+                    g.auto_time = 0.3f32
+                }
+            }
+            return
+        }
+        if g.auto_step == 5 || g.auto_step == 6 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                if g.auto_step == 5 {
+                    g.auto_view = 2i32
+                    g.shot_request = true
+                    g.auto_step = 6
+                    g.auto_time = 0.2f32
+                } else {
+                    g.mode = MODE_TITLE
+                    g.prev_screen = SCR_NONE
+                    g.screen = SCR_SETTINGS
+                    g.auto_step = 7
+                    g.auto_time = 0.3f32
+                }
+            }
+            return
+        }
+        if g.auto_step == 7 || g.auto_step == 8 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                if g.auto_step == 7 {
+                    g.auto_view = 3i32
+                    g.shot_request = true
+                    g.auto_step = 8
+                    g.auto_time = 0.2f32
+                } else {
+                    g.screen = SCR_NONE
+                    let _ = create_world(mut g, "Screens Test", "424242")
+                    begin_loading(mut g)
+                    g.auto_step = 9
+                    g.auto_time = 0.0f32
+                }
+            }
+            return
+        }
+        if g.auto_step == 9 {
+            if g.mode == MODE_GAME {
+                g.auto_time = g.auto_time + g.dt
+                if g.auto_time >= 0.6f32 {
+                    g.screen = SCR_PAUSE
+                    g.auto_step = 10
+                    g.auto_time = 0.3f32
+                }
+            }
+            return
+        }
+        if g.auto_step == 10 || g.auto_step == 11 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                if g.auto_step == 10 {
+                    g.auto_view = 4i32
+                    g.shot_request = true
+                    g.auto_step = 11
+                    g.auto_time = 0.2f32
+                } else {
+                    g.screen = SCR_DEATH
+                    g.death_cause = "Screens test".clone()
+                    g.auto_step = 12
+                    g.auto_time = 0.3f32
+                }
+            }
+            return
+        }
+        if g.auto_step == 12 || g.auto_step == 13 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                if g.auto_step == 12 {
+                    g.auto_view = 5i32
+                    g.shot_request = true
+                    g.auto_step = 13
+                    g.auto_time = 0.2f32
+                } else {
+                    g.auto_quit = true
+                }
+            }
+            return
+        }
+        return
+    }
+    if g.auto_mode == "open" {
+        // A world passed with --world is already loading; capture it in game once.
+        if g.auto_step == 0 && g.mode == MODE_GAME {
+            g.auto_step = 1
+            g.auto_time = 0.8f32
+            return
+        }
+        if g.auto_step == 1 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                g.shot_request = true
+                g.auto_step = 2
+                g.auto_time = 0.3f32
+            }
+            return
+        }
+        if g.auto_step == 2 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 { g.auto_quit = true }
+            return
+        }
+        return
+    }
+    if g.auto_mode == "down" {
+        // debug: create a world, look steeply down at the ground and capture one frame
+        if g.auto_step == 0 && g.frame >= 4u64 {
+            let _ = create_world(mut g, "Down Test", "424242")
+            begin_loading(mut g)
+            g.auto_step = 1
+            return
+        }
+        if g.auto_step == 1 && g.mode == MODE_GAME {
+            g.yaw = 215.0f32
+            g.pitch = 80.0f32
+            g.auto_step = 2
+            g.auto_time = 0.8f32
+            return
+        }
+        if g.auto_step == 2 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                g.shot_request = true
+                g.auto_step = 3
+                g.auto_time = 0.3f32
+            }
+            return
+        }
+        if g.auto_step == 3 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                g.auto_quit = true
+            }
+            return
+        }
+        return
+    }
+    if g.auto_mode == "import" {
+        // step 0: import the installed Minecraft save and load it
+        if g.auto_step == 0 && g.frame >= 4u64 {
+            let mc_dir = "D:\\crit launcher\\launcher_data\\instances\\(26.3) Remarkably Optimized\\game\\saves\\New World"
+            if mc_import_begin(mut g, mc_dir) { begin_loading(mut g) } else { g.auto_quit = true }
+            g.auto_step = 1
+            return
+        }
+        if g.auto_step == 1 && g.mode == MODE_GAME {
+            g.yaw = 0.0f32
+            g.pitch = 15.0f32
+            g.auto_view = 0i32
+            g.auto_step = 2
+            g.auto_time = 1.6f32
+            return
+        }
+        if g.auto_step == 2 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                g.shot_request = true
+                g.auto_step = 3
+                g.auto_time = 0.3f32
+            }
+            return
+        }
+        if g.auto_step == 3 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                g.auto_view = g.auto_view + 1i32
+                if g.auto_view < 4i32 {
+                    g.yaw = (g.auto_view * 90i32).to_f32()
+                    g.auto_step = 2
+                    g.auto_time = 0.7f32
+                    return
+                }
+                g.auto_quit = true
+            }
+            return
+        }
+        return
+    }
+    if g.auto_mode == "play" {
+        // step 0: create world from title
+        if g.auto_step == 0 && g.frame >= 4u64 {
+            let disp = "Auto Test World"
+            let seed = if g.text_seed.len() > 0u64 { g.text_seed.clone() } else { "424242".clone() }
+            if create_world(mut g, disp, seed) { begin_loading(mut g) }
+            g.auto_step = 1
+            return
+        }
+        if g.auto_step == 1 && g.mode == MODE_GAME {
+            g.yaw = 35.0f32
+            g.pitch = 8.0f32
+            g.auto_step = 2
+            g.auto_time = 0.9f32
+            return
+        }
+        if g.auto_step == 2 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                g.shot_request = true
+                g.auto_step = 3
+                g.auto_time = 0.2f32
+            }
+            return
+        }
+        if g.auto_step == 3 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                // walk forward for 1.6 s
+                g.auto_step = 4
+                g.auto_time = 1.6f32
+            }
+            return
+        }
+        if g.auto_step == 4 {
+            auto_inject_key(mut g, 87i32) // W
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                g.auto_step = 5
+                g.auto_time = 0.5f32
+                g.yaw = 120.0f32
+            }
+            return
+        }
+        if g.auto_step == 5 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                // jump
+                auto_inject_key(mut g, VK_SPACE)
+                g.auto_step = 6
+                g.auto_time = 0.25f32
+            }
+            return
+        }
+        if g.auto_step == 6 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                // night shot
+                g.time_ticks = 18000.0f64
+                g.yaw = 215.0f32
+                g.pitch = 12.0f32
+                g.auto_step = 7
+                g.auto_time = 1.0f32
+            }
+            return
+        }
+        if g.auto_step == 7 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                g.shot_request = true
+                g.auto_step = 8
+                g.auto_time = 0.25f32
+            }
+            return
+        }
+        if g.auto_step == 8 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                g.time_ticks = 6000.0f64
+                // open inventory via E
+                auto_inject_key(mut g, 69i32)
+                g.auto_step = 9
+                g.auto_time = 0.35f32
+            }
+            return
+        }
+        if g.auto_step == 9 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 && g.screen == SCR_INV {
+                g.shot_request = true
+                g.auto_step = 10
+                g.auto_time = 0.3f32
+            }
+            return
+        }
+        if g.auto_step == 10 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                auto_inject_key(mut g, 69i32)
+                g.auto_step = 11
+                g.auto_time = 0.35f32
+            }
+            return
+        }
+        if g.auto_step == 11 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                // give some items & drop targets for a final HUD shot
+                let pick = g.reg.item_ids.lookup("diamond_pickaxe") ?? 0u16
+                let cob = g.reg.item_ids.lookup("cobblestone") ?? 0u16
+                let tor = g.reg.item_ids.lookup("torch") ?? 0u16
+                if pick != 0u16 { let _ = inv_add(mut g.inv, g.reg, Stack { item: pick, count: 1u16, dmg: 0u16 }) }
+                if cob != 0u16 { let _ = inv_add(mut g.inv, g.reg, Stack { item: cob, count: 48u16, dmg: 0u16 }) }
+                if tor != 0u16 { let _ = inv_add(mut g.inv, g.reg, Stack { item: tor, count: 32u16, dmg: 0u16 }) }
+                g.inv.sel = 6i32
+                g.item_name = "Diamond Pickaxe".clone()
+                g.item_name_time = 5.0f32
+                g.show_debug = true
+                g.auto_step = 12
+                g.auto_time = 0.5f32
+            }
+            return
+        }
+        if g.auto_step == 12 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                g.shot_request = true
+                g.auto_step = 13
+                g.auto_time = 0.3f32
+            }
+            return
+        }
+        if g.auto_step == 13 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                g.auto_quit = true
+            }
+            return
+        }
+    }
+}
+
+// ---------------------------------------------------------------- frame
+
+fn screenshot_now(mut g: Game) needs { OpenGL32, std.sys.Fs } {
+    if g.auto_shot.len() > 0u64 {
+        let path = if g.auto_mode == "play" { "${g.auto_shot}_${g.auto_step}.bmp" } else if g.auto_mode == "import" { "${g.auto_shot}_v${g.auto_view}.bmp" } else if g.auto_mode == "screens" { "${g.auto_shot}_${g.auto_view}.bmp" } else { g.auto_shot.clone() }
+        if gfx_screenshot(g.gfx, path) {
+            game_msg(mut g, "Screenshot saved: ${path}")
+        } else {
+            game_msg(mut g, "Screenshot failed: ${path}")
+        }
+    } else {
+        let _ = mkdirs("${g.root}/screenshots")
+        let path = "${g.root}/screenshots/screenshot_${g.now}.bmp"
+        if gfx_screenshot(g.gfx, path) {
+            game_msg(mut g, "Saved screenshot to screenshots/screenshot_${g.now}.bmp")
+        } else {
+            game_msg(mut g, "Screenshot failed")
+        }
+    }
+}
+
+pub fn run_frame(mut g: Game) needs { User32, Gdi32, OpenGL32, Kernel32, Winmm, std.sys.Fs, std.sys.Env, std.mem.Arena } {
+    let t = now_ms()
+    if g.last_now == 0u64 { g.last_now = t; g.fps_t = t }
+    let raw_dt = (t - g.last_now).to_f32() / 1000.0f32
+    g.last_now = t
+    g.now = t
+    if raw_dt > 0.05f32 { g.dt = 0.05f32 } else if raw_dt < 0.0f32 { g.dt = 0.0f32 } else { g.dt = raw_dt }
+    let dt = g.dt
+    gfx_update_size(mut g.gfx)
+    apply_gui_scale(mut g)
+    poll_input(mut g, dt)
+    // fps counter (smoothed over half-second windows)
+    g.fps_acc = g.fps_acc + 1u32
+    if t - g.fps_t >= 500u64 {
+        g.fps = g.fps_acc.to_f32() * 1000.0f32 / (t - g.fps_t).to_f32()
+        g.fps_acc = 0u32
+        g.fps_t = t
+    }
+    auto_tick(mut g)
+    // mode logic
+    if g.mode == MODE_TITLE || g.mode == MODE_WORLDS || g.mode == MODE_CREATE || g.mode == MODE_MC {
+        audio_set_mode(mut g.audio, 1u8, g.now)
+        if g.msg_time > 0.0f32 { g.msg_time = g.msg_time - dt }
+        if g.mode == MODE_TITLE {
+            g.fade = 0.0f32
+            if g.screen == SCR_SETTINGS {
+                if key_tap(g, VK_ESCAPE) {
+                    g.drag_slider = 0i32
+                    let _ = settings_save(g)
+                    g.screen = SCR_NONE
+                }
+            }
+        } else if g.mode == MODE_WORLDS {
+            if key_tap(g, VK_ESCAPE) || key_tap(g, VK_BACK) { g.mode = MODE_TITLE }
+            if key_tap(g, VK_DOWN) && g.scroll_worlds + 1i32 < g.world_list.len().to_i32() { g.scroll_worlds = g.scroll_worlds + 1i32 }
+            if key_tap(g, VK_UP) && g.scroll_worlds > 0i32 { g.scroll_worlds = g.scroll_worlds - 1i32 }
+            if key_tap(g, VK_RETURN) && g.world_list.len() > 0u64 {
+                let folder = g.world_list[g.scroll_worlds.to_u64()].clone()
+                if load_world(mut g, folder) { begin_loading(mut g) } else { game_msg(mut g, "Failed to load world") }
+            }
+        } else if g.mode == MODE_MC {
+            if key_tap(g, VK_ESCAPE) || key_tap(g, VK_BACK) { g.mode = MODE_WORLDS }
+            if key_tap(g, VK_DOWN) && g.scroll_mc + 1i32 < g.mc_dirs.len().to_i32() { g.scroll_mc = g.scroll_mc + 1i32 }
+            if key_tap(g, VK_UP) && g.scroll_mc > 0i32 { g.scroll_mc = g.scroll_mc - 1i32 }
+            if key_tap(g, VK_RETURN) && g.mc_dirs.len() > 0u64 {
+                let dir = g.mc_dirs[g.scroll_mc.to_u64()].clone()
+                if mc_import_begin(mut g, dir) { begin_loading(mut g) }
+            }
+        } else if g.mode == MODE_CREATE {
+            ui_create_input(mut g)
+            if key_tap(g, VK_ESCAPE) { g.mode = MODE_WORLDS }
+        }
+    } else if g.mode == MODE_LOADING {
+        audio_set_mode(mut g.audio, 1u8, g.now)
+        let _ = loading_step(mut g)
+        if g.msg_time > 0.0f32 { g.msg_time = g.msg_time - dt; if g.msg_time < 0.0f32 { g.msg_time = 0.0f32 } }
+    } else if g.mode == MODE_GAME {
+        if !g.has_world {
+            g.mode = MODE_TITLE
+        } else {
+            game_tick(mut g, dt)
+        }
+    }
+    // ---------------------------------------------------------------- draw
+    let in_game = g.mode == MODE_GAME && g.has_world
+    if in_game {
+        render_world(mut g)
+        gfx_begin_ui(mut g.gfx)
+        if g.screen == SCR_DEATH {
+            // HUD hidden on the death screen
+        } else if g.show_hud {
+            ui_hud(mut g)
+        }
+        if g.screen == SCR_PAUSE { ui_pause(mut g) }
+        else if g.screen == SCR_INV { ui_inventory(mut g) }
+        else if g.screen == SCR_TABLE { ui_table(mut g) }
+        else if g.screen == SCR_FURNACE { ui_furnace(mut g) }
+        else if g.screen == SCR_DEATH { ui_death(mut g) }
+        else if g.screen == SCR_SETTINGS { ui_settings(mut g) }
+        if g.show_debug && g.screen == SCR_NONE { ui_debug(mut g) }
+        ui_toast(mut g)
+    } else {
+        gfx_begin_ui(mut g.gfx)
+        if g.mode == MODE_TITLE {
+            ui_title(mut g)
+            if g.screen == SCR_SETTINGS { ui_settings(mut g) }
+        } else if g.mode == MODE_WORLDS {
+            ui_worlds(mut g)
+        } else if g.mode == MODE_MC {
+            ui_mc_import(mut g)
+        } else if g.mode == MODE_CREATE {
+            ui_create(mut g)
+        } else if g.mode == MODE_LOADING {
+            ui_loading(mut g, dt)
+            if g.fade > 0.0f32 { g.fade = g.fade - dt * 1.2f32; if g.fade < 0.0f32 { g.fade = 0.0f32 } }
+        }
+        ui_toast(mut g)
+    }
+    if g.shot_request {
+        g.shot_request = false
+        screenshot_now(mut g)
+        g.msg_time = 4.0f32
+    }
+    audio_update(mut g.audio, g.reg, g.now)
+    gfx_present(g.gfx)
+    // advance edge-detection state
+    let n = g.keys_down.len()
+    let i: u64 = 0u64
+    while i < n {
+        g.keys_prev[i] = g.keys_down[i]
+        i = i + 1u64
+    }
+    g.lmb_prev = g.lmb
+    g.rmb_prev = g.rmb
+    g.frame = g.frame + 1u64
+    g.ticks = g.ticks + 1u64
+}
+
+pub fn run_loop(mut g: Game) needs { User32, Gdi32, OpenGL32, Kernel32, Winmm, std.sys.Fs, std.sys.Env, std.mem.Arena } {
+    g.last_now = now_ms()
+    g.fps_t = g.last_now
+    let guard: u64 = 0u64
+    while !g.auto_quit && guard < 100000000u64 {
+        // close on Alt+F4 (virtual keys: F4 = 115, Alt = 18)
+        if !g.auto && g.keys_down[115u64] && g.keys_down[18u64] {
+            g.auto_quit = true
+            break
+        }
+        run_frame(mut g)
+        let ft = now_ms() - g.last_now
+        if ft < 16u64 { Kernel32.sleep((16u64 - ft).to_u32()) }
+        guard = guard + 1u64
+        if g.auto && g.auto_limit > 0i64 && g.auto_frames >= g.auto_limit && g.auto_mode != "title" && g.auto_step == 0 {
+            g.auto_quit = true
+        }
+    }
+    if g.has_world { let _ = save_world(g) }
+}

@@ -1,0 +1,438 @@
+// save.blood - BloodHorizon's own save format (plain text files per world folder).
+namespace bloodhorizon
+
+fn pi32(s: str, def: i32) -> i32 {
+    (std.num.parse_i64(s) ?? def.to_i64()).to_i32()
+}
+
+fn pu16(s: str, def: u16) -> u16 {
+    (std.num.parse_u64(s) ?? def.to_u64()).to_u16()
+}
+
+fn pf32(s: str, def: f32) -> f32 {
+    (std.num.parse_f64(s) ?? def.to_f64()).to_f32()
+}
+
+fn pf64(s: str, def: f64) -> f64 {
+    std.num.parse_f64(s) ?? def
+}
+
+/// Returns the raw value text following `key` (which includes '=') in a key=value file, or "".
+fn kv_raw(text: str, key: str) -> str {
+    let lines = text.lines()
+    let i: u64 = 0u64
+    let kl = key.len()
+    while i < lines.len() {
+        let ln = lines[i]
+        if ln.len() >= kl && ln.starts_with(key) {
+            return ln[kl..ln.len()].clone()
+        }
+        i = i + 1u64
+    }
+    ""
+}
+
+fn kv_str(text: str, key: str, def: str) -> str {
+    let v = kv_raw(text, key)
+    if v.len() == 0u64 { def.clone() } else { v.clone() }
+}
+
+fn kv_f64(text: str, key: str, def: f64) -> f64 {
+    let v = kv_raw(text, key)
+    if v.len() == 0u64 { def } else { pf64(v, def) }
+}
+
+fn kv_f32(text: str, key: str, def: f32) -> f32 {
+    let v = kv_raw(text, key)
+    if v.len() == 0u64 { def } else { pf32(v, def) }
+}
+
+fn kv_i64(text: str, key: str, def: i64) -> i64 {
+    let v = kv_raw(text, key)
+    if v.len() == 0u64 { def } else { std.num.parse_i64(v) ?? def }
+}
+
+fn kv_u64(text: str, key: str, def: u64) -> u64 {
+    let v = kv_raw(text, key)
+    if v.len() == 0u64 { def } else { std.num.parse_u64(v) ?? def }
+}
+
+pub fn settings_save(g: Game) -> bool needs { std.sys.Fs } {
+    let b = std.bytes.Bytes.with_capacity(256u64)
+    b.push_str("render_dist=${g.set_render_dist}\n")
+    b.push_str("fov=${g.set_fov}\n")
+    b.push_str("sens=${g.set_sens}\n")
+    b.push_str("gui_scale=${g.set_gui_scale}\n")
+    b.push_str("master=${g.set_master}\n")
+    b.push_str("music=${g.set_music}\n")
+    b.push_str("sfx=${g.set_sfx}\n")
+    b.push_str("bob=${if g.set_bob { 1i32 } else { 0i32 }}\n")
+    write_bytes("${g.root}/config.txt", b.into_vec())
+}
+
+pub fn settings_load(mut g: Game) needs { std.sys.Fs } {
+    let t = read_text_opt("${g.root}/config.txt")
+    if t.len() == 0u64 { return }
+    g.set_render_dist = clamp_i32(kv_i64(t, "render_dist=", 8i64).to_i32(), 2i32, 16i32)
+    g.set_fov = clamp_i32(kv_i64(t, "fov=", 70i64).to_i32(), 50i32, 110i32)
+    g.set_sens = clamp_i32(kv_i64(t, "sens=", 100i64).to_i32(), 20i32, 200i32)
+    g.set_gui_scale = clamp_i32(kv_i64(t, "gui_scale=", 0i64).to_i32(), 0i32, 4i32)
+    g.set_master = clamp_i32(kv_i64(t, "master=", 80i64).to_i32(), 0i32, 100i32)
+    g.set_music = clamp_i32(kv_i64(t, "music=", 60i64).to_i32(), 0i32, 100i32)
+    g.set_sfx = clamp_i32(kv_i64(t, "sfx=", 80i64).to_i32(), 0i32, 100i32)
+    g.set_bob = kv_i64(t, "bob=", 1i64) != 0i64
+}
+
+/// Lists saved worlds: (folder names, display names), sorted by folder name.
+pub fn worlds_list(root: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs } {
+    let names = Vec.new<str>()
+    let disps = Vec.new<str>()
+    let dir = "${root}/saves"
+    let entries = std.sys.Fs.list(dir) ?? Vec.new<std.sys.DirEntry>()
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let nm = entries[i].name.clone()
+        let lvl = "${dir}/${nm}/level.txt"
+        if file_exists(lvl) {
+            let txt = read_text_opt(lvl)
+            names.push(nm.clone())
+            disps.push(kv_str(txt, "name=", nm))
+        }
+        i = i + 1u64
+    }
+    // sort by name (simple insertion sort)
+    let a: u64 = 1u64
+    while a < names.len() {
+        let k = names[a].clone()
+        let kd = disps[a].clone()
+        let j = a
+        while j > 0u64 && names[j - 1u64] > k {
+            names[j] = names[j - 1u64].clone()
+            disps[j] = disps[j - 1u64].clone()
+            j = j - 1u64
+        }
+        names[j] = k
+        disps[j] = kd
+        a = a + 1u64
+    }
+    (names, disps)
+}
+
+/// Builds a safe folder name for a new world, avoiding collisions.
+pub fn make_folder_name(root: str, disp: str) -> str needs { std.sys.Fs } {
+    let low = lower_ascii(disp.trim())
+    let b = std.bytes.Bytes.new()
+    let raw: [u8] = low
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c = raw[i]
+        if (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 95u8 || c == 45u8 {
+            b.push_byte(c)
+        } else if c == 32u8 {
+            b.push_byte(95u8)
+        }
+        i = i + 1u64
+    }
+    let base = b.to_str() ?? "world"
+    if base.len() == 0u64 { base = "world" }
+    let name = base.clone()
+    let n: i32 = 2i32
+    while file_exists("${root}/saves/${name}/level.txt") {
+        name = "${base}_${n}"
+        n = n + 1i32
+    }
+    name
+}
+
+pub fn world_exists(root: str, name: str) -> bool needs { std.sys.Fs } {
+    file_exists("${root}/saves/${name}/level.txt")
+}
+
+pub fn save_world(g: Game) -> bool needs { std.sys.Fs } {
+    if !g.has_world || g.world_name.len() == 0u64 { return false }
+    let dir = "${g.root}/saves/${g.world_name}"
+    if !mkdirs(dir) { return false }
+    let b = std.bytes.Bytes.with_capacity(2048u64)
+    b.push_str("format=bloodhorizon1\n")
+    b.push_str("name=${g.world_disp}\n")
+    b.push_str("seed=${g.w.seed}\n")
+    b.push_str("time=${fmt_f64(g.time_ticks, 3u64)}\n")
+    b.push_str("px=${fmt_f32_2(g.px)}\n")
+    b.push_str("py=${fmt_f32_2(g.py)}\n")
+    b.push_str("pz=${fmt_f32_2(g.pz)}\n")
+    b.push_str("yaw=${fmt_f32_2(g.yaw)}\n")
+    b.push_str("pitch=${fmt_f32_2(g.pitch)}\n")
+    b.push_str("spawn_x=${fmt_f32_2(g.spawn_x)}\n")
+    b.push_str("spawn_y=${fmt_f32_2(g.spawn_y)}\n")
+    b.push_str("spawn_z=${fmt_f32_2(g.spawn_z)}\n")
+    b.push_str("health=${fmt_f32_1(g.health)}\n")
+    b.push_str("food=${fmt_f32_1(g.food)}\n")
+    b.push_str("saturation=${fmt_f32_2(g.saturation)}\n")
+    b.push_str("xp=${fmt_f32_2(g.xp)}\n")
+    b.push_str("xp_level=${g.xp_level}\n")
+    b.push_str("air=${fmt_f32_1(g.air)}\n")
+    if !write_bytes("${dir}/level.txt", b.into_vec()) { return false }
+    // player inventory
+    let pb = std.bytes.Bytes.with_capacity(1024u64)
+    pb.push_str("sel ${g.inv.sel}\n")
+    let i: i32 = 0i32
+    while i < INV_SLOTS {
+        let s = g.inv.slots[i.to_u64()]
+        if s.count > 0u16 {
+            pb.push_str("${i} ${s.item} ${s.count} ${s.dmg}\n")
+        }
+        i = i + 1i32
+    }
+    if !write_bytes("${dir}/player.txt", pb.into_vec()) { return false }
+    // edits journal
+    let eb = std.bytes.Bytes.with_capacity(4096u64)
+    let e: u64 = 0u64
+    while e < g.w.edits.len() {
+        let k = g.w.edits[e].key
+        let idx = g.w.edits[e].idx
+        let id = g.w.edits[e].id
+        let cxl = (k >> 32u64).to_i64()
+        let cx = cxl.to_i32()
+        if cxl >= 0x80000000i64 { cx = (cxl - 0x100000000i64).to_i32() }
+        let czl = (k & 0xFFFFFFFFu64).to_i64()
+        let cz = czl.to_i32()
+        if czl >= 0x80000000i64 { cz = (czl - 0x100000000i64).to_i32() }
+        let lx = (idx % 16u32).to_i32()
+        let lz = ((idx / 16u32) % 16u32).to_i32()
+        let yo = (idx / 256u32).to_i32()
+        let wx = cx * 16i32 + lx
+        let wy = yo - 64i32
+        let wz = cz * 16i32 + lz
+        eb.push_i64(wx.to_i64()); eb.push_str(" ")
+        eb.push_i64(wy.to_i64()); eb.push_str(" ")
+        eb.push_i64(wz.to_i64()); eb.push_str(" ")
+        eb.push_u64(id.to_u64()); eb.push_str("\n")
+        e = e + 1u64
+    }
+    if !write_bytes("${dir}/edits.txt", eb.into_vec()) { return false }
+    // furnaces
+    let fb = std.bytes.Bytes.with_capacity(512u64)
+    let f: u64 = 0u64
+    while f < g.furnaces.len() {
+        let fr = g.furnaces[f]
+        let pk = g.furnace_keys[f]
+        let xyz = pkey_unpack(pk)
+        fb.push_i64(xyz.0.to_i64()); fb.push_str(" ")
+        fb.push_i64(xyz.1.to_i64()); fb.push_str(" ")
+        fb.push_i64(xyz.2.to_i64()); fb.push_str(" ")
+        fb.push_u64(fr.input.item.to_u64()); fb.push_str(" ")
+        fb.push_u64(fr.input.count.to_u64()); fb.push_str(" ")
+        fb.push_u64(fr.input.dmg.to_u64()); fb.push_str(" ")
+        fb.push_u64(fr.fuel.item.to_u64()); fb.push_str(" ")
+        fb.push_u64(fr.fuel.count.to_u64()); fb.push_str(" ")
+        fb.push_u64(fr.fuel.dmg.to_u64()); fb.push_str(" ")
+        fb.push_u64(fr.output.item.to_u64()); fb.push_str(" ")
+        fb.push_u64(fr.output.count.to_u64()); fb.push_str(" ")
+        fb.push_u64(fr.output.dmg.to_u64()); fb.push_str(" ")
+        fb.push_str("${fmt_f32_2(fr.burn)} ${fmt_f32_2(fr.burn_max)} ${fmt_f32_2(fr.cook)} ${fmt_f32_2(fr.xp)}\n")
+        f = f + 1u64
+    }
+    if !write_bytes("${dir}/furnaces.txt", fb.into_vec()) { return false }
+    // mobs
+    let mb = std.bytes.Bytes.with_capacity(512u64)
+    let m: u64 = 0u64
+    while m < g.mobs.len() {
+        let mo = g.mobs[m]
+        mb.push_u64(mo.kind.to_u64()); mb.push_str(" ")
+        mb.push_str("${fmt_f32_2(mo.x)} ${fmt_f32_2(mo.y)} ${fmt_f32_2(mo.z)} ${fmt_f32_1(mo.hp)}\n")
+        m = m + 1u64
+    }
+    if !write_bytes("${dir}/mobs.txt", mb.into_vec()) { return false }
+    // dropped items
+    let ib = std.bytes.Bytes.with_capacity(512u64)
+    let t: u64 = 0u64
+    while t < g.items.len() {
+        let it = g.items[t]
+        ib.push_str("${fmt_f32_2(it.x)} ${fmt_f32_2(it.y)} ${fmt_f32_2(it.z)} ${it.stack.item} ${it.stack.count} ${it.stack.dmg}\n")
+        t = t + 1u64
+    }
+    write_bytes("${dir}/items.txt", ib.into_vec())
+}
+
+/// Resets all per-world state and prepares a fresh world (no chunks generated yet).
+pub fn reset_world_state(mut g: Game, name: str, disp: str, seed: u64) {
+    g.w = world_new(seed, g.reg)
+    g.world_name = name.clone()
+    g.world_disp = disp.clone()
+    g.has_world = true
+    g.px = 0.5f32; g.py = 90.0f32; g.pz = 0.5f32
+    g.vx = 0.0f32; g.vy = 0.0f32; g.vz = 0.0f32
+    g.yaw = 0.0f32; g.pitch = 0.0f32
+    g.health = 20.0f32; g.food = 20.0f32; g.saturation = 5.0f32; g.exhaustion = 0.0f32
+    g.xp = 0.0f32; g.xp_level = 0i32
+    g.inv = inv_new()
+    g.spawn_x = 0.5f32; g.spawn_y = 90.0f32; g.spawn_z = 0.5f32
+    g.time_ticks = 1000.0f64
+    g.mobs = Vec.new<Mob>()
+    g.items = Vec.new<ItemEnt>()
+    g.furnaces = Vec.new<Furnace>()
+    g.furnace_keys = Vec.new<u64>()
+    g.open_furnace = -1i64
+    g.air = 15.0f32
+    g.fall_start_y = 90.0f32
+    g.mine_active = false
+    g.mine_progress = 0.0f32
+    g.target_hit = ray_miss()
+    g.mob_spawn_t = 2.0f32
+    g.screen = SCR_NONE
+    g.death_cause = ""
+    g.eating = false
+    g.eat_t = 0.0f32
+    g.save_t = 0.0f32
+    g.fade = 1.0f32
+}
+
+/// Creates a brand new world (finds a spawn, sets the player there and gives starting items).
+pub fn create_world(mut g: Game, disp: str, seed_str: str) -> bool needs { std.sys.Fs } {
+    let folder = make_folder_name(g.root, disp)
+    let seed = seed_from_str(seed_str)
+    reset_world_state(mut g, folder, disp, seed)
+    let sp = world_find_spawn(mut g.w, g.reg)
+    g.spawn_x = sp.0; g.spawn_y = sp.1; g.spawn_z = sp.2
+    g.px = sp.0; g.py = sp.1; g.pz = sp.2
+    g.fall_start_y = sp.1
+    g.w.spawn_x = sp.0; g.w.spawn_y = sp.1; g.w.spawn_z = sp.2
+    // starter kit: a few loaves of bread so a fresh survival world is playable
+    let bread = g.reg.item_ids.lookup("bread") ?? 0u16
+    if bread != 0u16 { let _ = inv_add(mut g.inv, g.reg, stack_new(bread, 4u16)) }
+    let _ = save_world(g)
+    true
+}
+
+/// Loads a saved world's level, inventory, edits, furnaces, mobs and dropped items.
+pub fn load_world(mut g: Game, name: str) -> bool needs { std.sys.Fs } {
+    let dir = "${g.root}/saves/${name}"
+    let txt = read_text_opt("${dir}/level.txt")
+    if txt.len() == 0u64 { return false }
+    let seed = kv_u64(txt, "seed=", 0u64)
+    let disp = kv_str(txt, "name=", name)
+    reset_world_state(mut g, name, disp, seed)
+    // imported Minecraft terrain (optional side file written by the MC save importer)
+    world_load_imports(mut g.w, "${dir}/mcchunks.bin")
+    g.time_ticks = kv_f64(txt, "time=", 1000.0)
+    g.px = kv_f32(txt, "px=", 0.5f32)
+    g.py = kv_f32(txt, "py=", 90.0f32)
+    g.pz = kv_f32(txt, "pz=", 0.5f32)
+    g.yaw = kv_f32(txt, "yaw=", 0.0f32)
+    g.pitch = kv_f32(txt, "pitch=", 0.0f32)
+    g.spawn_x = kv_f32(txt, "spawn_x=", 0.5f32)
+    g.spawn_y = kv_f32(txt, "spawn_y=", 90.0f32)
+    g.spawn_z = kv_f32(txt, "spawn_z=", 0.5f32)
+    g.health = kv_f32(txt, "health=", 20.0f32)
+    g.food = kv_f32(txt, "food=", 20.0f32)
+    g.saturation = kv_f32(txt, "saturation=", 5.0f32)
+    g.xp = kv_f32(txt, "xp=", 0.0f32)
+    g.xp_level = kv_i64(txt, "xp_level=", 0i64).to_i32()
+    g.air = kv_f32(txt, "air=", 15.0f32)
+    g.fall_start_y = g.py
+    g.w.spawn_x = g.spawn_x; g.w.spawn_y = g.spawn_y; g.w.spawn_z = g.spawn_z
+    // inventory
+    let pt = read_text_opt("${dir}/player.txt")
+    let plines = pt.lines()
+    let pi: u64 = 0u64
+    while pi < plines.len() {
+        let ln = plines[pi]
+        if ln.len() == 0u64 { pi = pi + 1u64; continue }
+        let parts = ln.split(" ")
+        if parts.len() >= 4u64 {
+            let idx = pi32(parts[0], -1i32)
+            if idx >= 0i32 && idx < INV_SLOTS {
+                let item = pu16(parts[1], 0u16)
+                let count = pu16(parts[2], 0u16)
+                let dmg = pu16(parts[3], 0u16)
+                g.inv.slots[idx.to_u64()] = Stack { item, count, dmg }
+            }
+        } else if parts.len() == 2u64 && parts[0] == "sel" {
+            g.inv.sel = pi32(parts[1], 0i32)
+        }
+        pi = pi + 1u64
+    }
+    if g.inv.sel < 0i32 || g.inv.sel > 8i32 { g.inv.sel = 0i32 }
+    // edits
+    let et = read_text_opt("${dir}/edits.txt")
+    let elines = et.lines()
+    let ei: u64 = 0u64
+    while ei < elines.len() {
+        let ln = elines[ei]
+        if ln.len() > 0u64 {
+            let parts = ln.split(" ")
+            if parts.len() >= 4u64 {
+                let x = pi32(parts[0], 0i32)
+                let y = pi32(parts[1], -1000i32)
+                let z = pi32(parts[2], 0i32)
+                let id = pu16(parts[3], 0u16)
+                world_record_edit(mut g.w, x, y, z, id)
+            }
+        }
+        ei = ei + 1u64
+    }
+    // furnaces
+    let ft = read_text_opt("${dir}/furnaces.txt")
+    let flines = ft.lines()
+    let fi: u64 = 0u64
+    while fi < flines.len() {
+        let ln = flines[fi]
+        if ln.len() > 0u64 {
+            let parts = ln.split(" ")
+            if parts.len() >= 16u64 {
+                let x = pi32(parts[0], 0i32)
+                let y = pi32(parts[1], 0i32)
+                let z = pi32(parts[2], 0i32)
+                let fr = Furnace {
+                    input: Stack { item: pu16(parts[3], 0u16), count: pu16(parts[4], 0u16), dmg: pu16(parts[5], 0u16) },
+                    fuel: Stack { item: pu16(parts[6], 0u16), count: pu16(parts[7], 0u16), dmg: pu16(parts[8], 0u16) },
+                    output: Stack { item: pu16(parts[9], 0u16), count: pu16(parts[10], 0u16), dmg: pu16(parts[11], 0u16) },
+                    burn: pf32(parts[12], 0.0f32), burn_max: pf32(parts[13], 0.0f32),
+                    cook: pf32(parts[14], 0.0f32), xp: pf32(parts[15], 0.0f32),
+                }
+                g.furnaces.push(fr)
+                g.furnace_keys.push(pkey(x, y, z))
+            }
+        }
+        fi = fi + 1u64
+    }
+    // mobs
+    let mt = read_text_opt("${dir}/mobs.txt")
+    let mlines = mt.lines()
+    let mi: u64 = 0u64
+    while mi < mlines.len() {
+        let ln = mlines[mi]
+        if ln.len() > 0u64 {
+            let parts = ln.split(" ")
+            if parts.len() >= 5u64 {
+                let kind = (std.num.parse_u64(parts[0]) ?? 99u64).to_u8()
+                if kind.to_u64() < MOB_KINDS {
+                    let m = mob_new(kind, pf32(parts[1], 0.0f32), pf32(parts[2], 80.0f32), pf32(parts[3], 0.0f32))
+                    m.hp = pf32(parts[4], m.max_hp)
+                    if m.hp > 0.0f32 { g.mobs.push(m) }
+                }
+            }
+        }
+        mi = mi + 1u64
+    }
+    // dropped items
+    let it = read_text_opt("${dir}/items.txt")
+    let ilines = it.lines()
+    let ii: u64 = 0u64
+    while ii < ilines.len() {
+        let ln = ilines[ii]
+        if ln.len() > 0u64 {
+            let parts = ln.split(" ")
+            if parts.len() >= 6u64 {
+                let st = Stack { item: pu16(parts[3], 0u16), count: pu16(parts[4], 0u16), dmg: pu16(parts[5], 0u16) }
+                if st.item != 0u16 && st.count > 0u16 {
+                    let e = item_ent_new(pf32(parts[0], 0.0f32), pf32(parts[1], 80.0f32), pf32(parts[2], 0.0f32), st, 0.0f32, 0.0f32, 0.0f32)
+                    e.pickup_delay = 0.0f32
+                    g.items.push(e)
+                }
+            }
+        }
+        ii = ii + 1u64
+    }
+    true
+}

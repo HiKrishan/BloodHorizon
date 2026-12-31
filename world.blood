@@ -1,0 +1,1322 @@
+// world.blood - chunk storage, deterministic terrain generation, lighting and meshing.
+//
+// World height is -64..319 (384 blocks), matching Minecraft 26.3. Chunks are 16x384x16.
+// Terrain is a pure function of (seed, x, z) plus a deterministic per-chunk feature pass, so a
+// world can be saved compactly as "seed + player edits". Chunk lighting combines a column
+// skylight with a flood-filled block light pass (torches, lava, glowstone...).
+namespace bloodhorizon
+
+pub const WORLD_H: i32 = 384
+pub const SEA_LEVEL: i32 = 63
+
+// biomes
+pub const B_OCEAN: u8 = 0
+pub const B_BEACH: u8 = 1
+pub const B_PLAINS: u8 = 2
+pub const B_FOREST: u8 = 3
+pub const B_TAIGA: u8 = 4
+pub const B_SNOWY: u8 = 5
+pub const B_DESERT: u8 = 6
+pub const B_SAVANNA: u8 = 7
+pub const B_JUNGLE: u8 = 8
+pub const B_MOUNTAINS: u8 = 9
+pub const B_SWAMP: u8 = 10
+pub const B_DEEP_OCEAN: u8 = 11
+
+@derive(Copy)
+pub struct Palette {
+    pub air: u16, pub stone: u16, pub deepslate: u16, pub granite: u16, pub diorite: u16, pub andesite: u16
+    pub dirt: u16, pub grass: u16, pub sand: u16, pub sandstone: u16, pub gravel: u16, pub clay: u16
+    pub water: u16, pub lava: u16, pub ice: u16, pub snow_block: u16, pub snow_layer: u16
+    pub bedrock: u16, pub coal_ore: u16, pub iron_ore: u16, pub copper_ore: u16, pub gold_ore: u16
+    pub redstone_ore: u16, pub lapis_ore: u16, pub diamond_ore: u16, pub emerald_ore: u16
+    pub oak_log: u16, pub oak_leaves: u16, pub birch_log: u16, pub birch_leaves: u16
+    pub spruce_log: u16, pub spruce_leaves: u16, pub jungle_log: u16, pub jungle_leaves: u16
+    pub acacia_log: u16, pub acacia_leaves: u16, pub cactus: u16, pub dead_bush: u16, pub sugar_cane: u16
+    pub short_grass: u16, pub tall_grass: u16, pub fern: u16, pub dandelion: u16, pub poppy: u16
+    pub cornflower: u16, pub oxeye_daisy: u16, pub azure_bluet: u16, pub allium: u16, pub short_dry_grass: u16
+    pub torch: u16, pub packed_ice: u16
+}
+
+pub fn palette_new(reg: Registry) -> Palette {
+    Palette {
+        air: pal_id(reg, "air"), stone: pal_id(reg, "stone"), deepslate: pal_id(reg, "deepslate"),
+        granite: pal_id(reg, "granite"), diorite: pal_id(reg, "diorite"), andesite: pal_id(reg, "andesite"),
+        dirt: pal_id(reg, "dirt"), grass: pal_id(reg, "grass_block"), sand: pal_id(reg, "sand"),
+        sandstone: pal_id(reg, "sandstone"), gravel: pal_id(reg, "gravel"), clay: pal_id(reg, "clay"),
+        water: pal_id(reg, "water"), lava: pal_id(reg, "lava"), ice: pal_id(reg, "ice"),
+        snow_block: pal_id(reg, "snow_block"), snow_layer: pal_id(reg, "snow"),
+        bedrock: pal_id(reg, "bedrock"), coal_ore: pal_id(reg, "coal_ore"), iron_ore: pal_id(reg, "iron_ore"),
+        copper_ore: pal_id(reg, "copper_ore"), gold_ore: pal_id(reg, "gold_ore"),
+        redstone_ore: pal_id(reg, "redstone_ore"), lapis_ore: pal_id(reg, "lapis_ore"),
+        diamond_ore: pal_id(reg, "diamond_ore"), emerald_ore: pal_id(reg, "emerald_ore"),
+        oak_log: pal_id(reg, "oak_log"), oak_leaves: pal_id(reg, "oak_leaves"),
+        birch_log: pal_id(reg, "birch_log"), birch_leaves: pal_id(reg, "birch_leaves"),
+        spruce_log: pal_id(reg, "spruce_log"), spruce_leaves: pal_id(reg, "spruce_leaves"),
+        jungle_log: pal_id(reg, "jungle_log"), jungle_leaves: pal_id(reg, "jungle_leaves"),
+        acacia_log: pal_id(reg, "acacia_log"), acacia_leaves: pal_id(reg, "acacia_leaves"),
+        cactus: pal_id(reg, "cactus"), dead_bush: pal_id(reg, "dead_bush"), sugar_cane: pal_id(reg, "sugar_cane"),
+        short_grass: pal_id(reg, "short_grass"), tall_grass: pal_id(reg, "tall_grass"), fern: pal_id(reg, "fern"),
+        dandelion: pal_id(reg, "dandelion"), poppy: pal_id(reg, "poppy"), cornflower: pal_id(reg, "cornflower"),
+        oxeye_daisy: pal_id(reg, "oxeye_daisy"), azure_bluet: pal_id(reg, "azure_bluet"), allium: pal_id(reg, "allium"),
+        short_dry_grass: pal_id(reg, "short_dry_grass"), torch: pal_id(reg, "torch"), packed_ice: pal_id(reg, "packed_ice"),
+    }
+}
+
+fn pal_id(reg: Registry, name: str) -> u16 {
+    reg.block_ids.lookup(name) ?? 0u16
+}
+
+// ---------------------------------------------------------------- noise
+
+fn lattice2(x: i32, z: i32, seed: u64) -> f32 {
+    let h = hash2d(x, z, seed)
+    ((h >> 40u64).to_f32() / 16777216.0f32) * 2.0f32 - 1.0f32
+}
+
+pub fn noise2(seed: u64, x: f32, z: f32) -> f32 {
+    let xi = floor_i32(x)
+    let zi = floor_i32(z)
+    let fx = x - xi.to_f32()
+    let fz = z - zi.to_f32()
+    let u = fx * fx * (3.0f32 - 2.0f32 * fx)
+    let v = fz * fz * (3.0f32 - 2.0f32 * fz)
+    let a = lattice2(xi, zi, seed)
+    let b = lattice2(xi + 1i32, zi, seed)
+    let c = lattice2(xi, zi + 1i32, seed)
+    let d = lattice2(xi + 1i32, zi + 1i32, seed)
+    let ab = a + (b - a) * u
+    let cd = c + (d - c) * u
+    ab + (cd - ab) * v
+}
+
+@overflow(wrap)
+pub fn fbm2(seed: u64, x: f32, z: f32, oct: i32) -> f32 {
+    let sum: f32 = 0.0f32
+    let amp: f32 = 1.0f32
+    let freq: f32 = 1.0f32
+    let norm: f32 = 0.0f32
+    let i: i32 = 0i32
+    while i < oct {
+        sum = sum + noise2(seed + (i.to_u64() * 7919u64), x * freq, z * freq) * amp
+        norm = norm + amp
+        amp = amp * 0.5f32
+        freq = freq * 2.0f32
+        i = i + 1i32
+    }
+    sum / norm
+}
+
+fn lattice3(x: i32, y: i32, z: i32, seed: u64) -> f32 {
+    let h = hash3d(x, y, z, seed)
+    ((h >> 40u64).to_f32() / 16777216.0f32) * 2.0f32 - 1.0f32
+}
+
+pub fn noise3(seed: u64, x: f32, y: f32, z: f32) -> f32 {
+    let xi = floor_i32(x)
+    let yi = floor_i32(y)
+    let zi = floor_i32(z)
+    let fx = x - xi.to_f32()
+    let fy = y - yi.to_f32()
+    let fz = z - zi.to_f32()
+    let u = fx * fx * (3.0f32 - 2.0f32 * fx)
+    let v = fy * fy * (3.0f32 - 2.0f32 * fy)
+    let w = fz * fz * (3.0f32 - 2.0f32 * fz)
+    let c000 = lattice3(xi, yi, zi, seed)
+    let c100 = lattice3(xi + 1i32, yi, zi, seed)
+    let c010 = lattice3(xi, yi + 1i32, zi, seed)
+    let c110 = lattice3(xi + 1i32, yi + 1i32, zi, seed)
+    let c001 = lattice3(xi, yi, zi + 1i32, seed)
+    let c101 = lattice3(xi + 1i32, yi, zi + 1i32, seed)
+    let c011 = lattice3(xi, yi + 1i32, zi + 1i32, seed)
+    let c111 = lattice3(xi + 1i32, yi + 1i32, zi + 1i32, seed)
+    let x00 = c000 + (c100 - c000) * u
+    let x10 = c010 + (c110 - c010) * u
+    let x01 = c001 + (c101 - c001) * u
+    let x11 = c011 + (c111 - c011) * u
+    let y0 = x00 + (x10 - x00) * v
+    let y1 = x01 + (x11 - x01) * v
+    y0 + (y1 - y0) * w
+}
+
+pub fn terrain_height(seed: u64, wx: i32, wz: i32) -> i32 {
+    let xf = wx.to_f32()
+    let zf = wz.to_f32()
+    let c = fbm2(seed ^ 0x9E37u64, xf * 0.0016f32, zf * 0.0016f32, 4)
+    let d = fbm2(seed ^ 0x51F7u64, xf * 0.0075f32, zf * 0.0075f32, 4)
+    let e = c * 1.15f32 + d * 0.36f32
+    let h: f32 = 64.0f32 + e * 27.0f32
+    if e > 0.12f32 {
+        let ridge = fbm2(seed ^ 0x37A1u64, xf * 0.0042f32, zf * 0.0042f32, 4)
+        let r = 0.5f32 + 0.5f32 * ridge
+        let mount = (e - 0.12f32) * r * 105.0f32
+        h = h + mount
+    }
+    if h < 20.0f32 { h = 20.0f32 }
+    if h > 190.0f32 { h = 190.0f32 }
+    h.to_i32()
+}
+
+pub fn biome_for(seed: u64, wx: i32, wz: i32, h: i32) -> u8 {
+    if h < 48i32 { return B_DEEP_OCEAN }
+    if h < SEA_LEVEL { return B_OCEAN }
+    let xf = wx.to_f32()
+    let zf = wz.to_f32()
+    let temp = fbm2(seed ^ 0x71A3u64, xf * 0.00085f32, zf * 0.00085f32, 3)
+    let humid = fbm2(seed ^ 0x97C5u64, xf * 0.0011f32, zf * 0.0011f32, 3)
+    if h > 118i32 { return B_MOUNTAINS }
+    if h <= 65i32 {
+        if temp > 0.3f32 && humid < -0.1f32 { return B_DESERT }
+        return B_BEACH
+    }
+    if temp < -0.3f32 {
+        if humid > 0.05f32 { return B_TAIGA }
+        return B_SNOWY
+    }
+    if temp > 0.32f32 {
+        if humid < -0.12f32 { return B_DESERT }
+        return B_SAVANNA
+    }
+    if humid > 0.36f32 {
+        if temp > 0.16f32 { return B_JUNGLE }
+        return B_FOREST
+    }
+    if humid > 0.08f32 { return B_FOREST }
+    if humid < -0.28f32 && temp > 0.1f32 { return B_SWAMP }
+    B_PLAINS
+}
+
+fn biome_tint(b: u8) -> (f32, f32, f32) {
+    if b == B_BEACH { return (0.62f32, 0.74f32, 0.42f32) }
+    if b == B_PLAINS { return (0.56f32, 0.74f32, 0.34f32) }
+    if b == B_FOREST { return (0.44f32, 0.69f32, 0.30f32) }
+    if b == B_TAIGA { return (0.42f32, 0.60f32, 0.42f32) }
+    if b == B_SNOWY { return (0.52f32, 0.68f32, 0.52f32) }
+    if b == B_DESERT { return (0.72f32, 0.68f32, 0.32f32) }
+    if b == B_SAVANNA { return (0.72f32, 0.68f32, 0.34f32) }
+    if b == B_JUNGLE { return (0.32f32, 0.80f32, 0.22f32) }
+    if b == B_MOUNTAINS { return (0.50f32, 0.66f32, 0.44f32) }
+    if b == B_SWAMP { return (0.40f32, 0.50f32, 0.24f32) }
+    (0.45f32, 0.62f32, 0.36f32)
+}
+
+// ---------------------------------------------------------------- chunk / world structs
+
+pub struct Chunk {
+    pub cx: i32
+    pub cz: i32
+    pub blocks: Vec<u16>
+    pub light: Vec<u8>
+    pub biomes: Vec<u8>
+    pub mesh: Mesh
+    pub trans: Mesh
+    pub dirty: bool
+    pub max_yo: i32
+    pub generated: bool
+}
+
+pub struct EditRec {
+    pub key: u64
+    pub idx: u32
+    pub id: u16
+}
+
+pub struct World {
+    pub seed: u64
+    pub pal: Palette
+    pub chunks: Vec<Chunk>
+    pub chunk_idx: Map<u64, u32>
+    pub edits: Vec<EditRec>
+    pub spawn_x: f32
+    pub spawn_y: f32
+    pub spawn_z: f32
+    // imported Minecraft chunks (raw mcchunks.bin bytes: 4-byte magic + records of 8-byte header + 98304 u16)
+    pub mc_data: Vec<u8>
+    pub mc_idx: Map<u64, u32>
+}
+
+pub fn ckey(cx: i32, cz: i32) -> u64 {
+    ((cx.to_i64().to_u64() & 0xFFFFFFFFu64) << 32u64) | (cz.to_i64().to_u64() & 0xFFFFFFFFu64)
+}
+
+@overflow(wrap)
+pub fn pkey(x: i32, y: i32, z: i32) -> u64 {
+    let xm = x.to_i64().to_u64() & 0x3FFFFFFu64
+    let zm = z.to_i64().to_u64() & 0x3FFFFFFu64
+    let yo = (y + 64i32).to_u64() & 0xFFFu64
+    (xm << 38u64) | (zm << 12u64) | yo
+}
+
+pub fn pkey_unpack(k: u64) -> (i32, i32, i32) {
+    let yo = (k & 0xFFFu64).to_i32() - 64i32
+    let zm = (k >> 12u64) & 0x3FFFFFFu64
+    let xm = (k >> 38u64) & 0x3FFFFFFu64
+    let mutx = xm.to_i32()
+    if (xm & 0x2000000u64) != 0u64 { mutx = mutx - 0x4000000i32 }
+    let mutz = zm.to_i32()
+    if (zm & 0x2000000u64) != 0u64 { mutz = mutz - 0x4000000i32 }
+    (mutx, yo, mutz)
+}
+
+pub fn world_new(seed: u64, reg: Registry) -> World {
+    World {
+        seed,
+        pal: palette_new(reg),
+        chunks: Vec.new<Chunk>(),
+        chunk_idx: Map.new<u64, u32>(),
+        edits: Vec.new<EditRec>(),
+        spawn_x: 0.5f32,
+        spawn_y: 80.0f32,
+        spawn_z: 0.5f32,
+        mc_data: Vec.new<u8>(),
+        mc_idx: Map.new<u64, u32>(),
+    }
+}
+
+fn chunk_new(cx: i32, cz: i32) -> Chunk {
+    let blocks = Vec.filled<u16>(98304u64, 0u16)
+    let light = Vec.filled<u8>(98304u64, 0u8)
+    let biomes = Vec.filled<u8>(256u64, B_PLAINS)
+    Chunk {
+        cx, cz, blocks, light, biomes,
+        mesh: mesh_new(), trans: mesh_new(),
+        dirty: true, max_yo: 0i32, generated: true,
+    }
+}
+
+pub fn world_find_chunk(w: World, cx: i32, cz: i32) -> i64 {
+    if w.chunk_idx.lookup(ckey(cx, cz)) is .Some(v) { v.to_i64() } else { -1i64 }
+}
+
+// ---------------------------------------------------------------- imported Minecraft chunks
+
+pub fn world_import_index(w: World, cx: i32, cz: i32) -> i64 {
+    if w.mc_data.len() == 0u64 { return -1i64 }
+    if w.mc_idx.lookup(ckey(cx, cz)) is .Some(v) { v.to_i64() } else { -1i64 }
+}
+
+/// Loads the Minecraft import side file (mcchunks.bin) into memory, if present.
+pub fn world_load_imports(mut w: World, path: str) needs { std.sys.Fs } {
+    w.mc_data = Vec.new<u8>()
+    w.mc_idx = Map.new<u64, u32>()
+    let data = read_bytes_opt(path)
+    if data.len() < 12u64 { return }
+    if data[0] != 66u8 || data[1] != 77u8 || data[2] != 67u8 || data[3] != 49u8 { return }
+    let rec = 196616u64
+    let count = (data.len() - 4u64) / rec
+    if count == 0u64 || count > 4096u64 { return }
+    let r: u64 = 0u64
+    while r < count {
+        let off = 4u64 + r * rec
+        let b0 = data[off].to_u32()
+        let b1 = data[off + 1u64].to_u32()
+        let b2 = data[off + 2u64].to_u32()
+        let b3 = data[off + 3u64].to_u32()
+        let cx = (b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)).to_i32()
+        let c0 = data[off + 4u64].to_u32()
+        let c1 = data[off + 5u64].to_u32()
+        let c2 = data[off + 6u64].to_u32()
+        let c3 = data[off + 7u64].to_u32()
+        let cz = (c0 | (c1 << 8u32) | (c2 << 16u32) | (c3 << 24u32)).to_i32()
+        w.mc_idx.insert(ckey(cx, cz), r.to_u32())
+        r = r + 1u64
+    }
+    w.mc_data = data
+}
+
+/// Builds a chunk from an imported Minecraft chunk record (r = record index in mc_data).
+fn chunk_from_import(w: World, reg: Registry, cx: i32, cz: i32, r: i64) -> Chunk {
+    let c = chunk_new(cx, cz)
+    let d = w.mc_data
+    let base = 4u64 + r.to_u64() * 196616u64 + 8u64
+    let i: u64 = 0u64
+    while i < 98304u64 {
+        let lo = d[base + i * 2u64].to_u16()
+        let hi = d[base + i * 2u64 + 1u64].to_u16()
+        c.blocks[i] = lo | (hi << 8u16)
+        i = i + 1u64
+    }
+    // biomes are approximated from the seed (the importer does not carry MC biome data)
+    let z: i32 = 0i32
+    while z < 16i32 {
+        let x: i32 = 0i32
+        while x < 16i32 {
+            let wx = cx * 16i32 + x
+            let wz = cz * 16i32 + z
+            let h = terrain_height(w.seed, wx, wz)
+            let b = biome_for(w.seed, wx, wz, h)
+            c.biomes[(z * 16i32 + x).to_u64()] = b
+            x = x + 1i32
+        }
+        z = z + 1i32
+    }
+    // player edits recorded after import are applied on top
+    let key = ckey(cx, cz)
+    let ei: u64 = 0u64
+    while ei < w.edits.len() {
+        if w.edits[ei].key == key {
+            let bi = w.edits[ei].idx.to_u64()
+            if bi < 98304u64 { c.blocks[bi] = w.edits[ei].id }
+        }
+        ei = ei + 1u64
+    }
+    // top scan
+    let top2: i32 = 0i32
+    let scanx: i32 = 0i32
+    while scanx < 16i32 {
+        let scanz: i32 = 0i32
+        while scanz < 16i32 {
+            let sy: i32 = WORLD_H - 1i32
+            while sy >= 0i32 {
+                let bi = (sy.to_u64() * 256u64) + (scanz.to_u64() * 16u64) + scanx.to_u64()
+                if c.blocks[bi] != 0u16 {
+                    if sy > top2 { top2 = sy }
+                    break
+                }
+                sy = sy - 1i32
+            }
+            scanz = scanz + 1i32
+        }
+        scanx = scanx + 1i32
+    }
+    c.max_yo = top2
+    recompute_chunk_light(mut c, reg)
+    c
+}
+
+pub fn world_get_block(w: World, x: i32, y: i32, z: i32) -> u16 {
+    if y < -64i32 || y > 319i32 { return 0u16 }
+    let cx = floor_div(x, 16i32)
+    let cz = floor_div(z, 16i32)
+    let ci = world_find_chunk(w, cx, cz)
+    if ci < 0i64 { return 0u16 }
+    let lx = x - cx * 16i32
+    let lz = z - cz * 16i32
+    let yo = y + 64i32
+    w.chunks[ci.to_u64()].blocks[(yo.to_u64() * 256u64) + (lz.to_u64() * 16u64) + lx.to_u64()]
+}
+
+pub fn world_get_light(w: World, x: i32, y: i32, z: i32) -> u8 {
+    if y < -64i32 || y > 319i32 { return 0u8 }
+    let cx = floor_div(x, 16i32)
+    let cz = floor_div(z, 16i32)
+    let ci = world_find_chunk(w, cx, cz)
+    if ci < 0i64 { return 15u8 }
+    let lx = x - cx * 16i32
+    let lz = z - cz * 16i32
+    let yo = y + 64i32
+    w.chunks[ci.to_u64()].light[(yo.to_u64() * 256u64) + (lz.to_u64() * 16u64) + lx.to_u64()]
+}
+
+pub fn world_ensure_chunk(mut w: World, reg: Registry, cx: i32, cz: i32) -> i64 {
+    let key = ckey(cx, cz)
+    if w.chunk_idx.lookup(key) is .Some(v) { return v.to_i64() }
+    let imp = world_import_index(w, cx, cz)
+    let c = if imp >= 0i64 { chunk_from_import(w, reg, cx, cz, imp) } else { generate_chunk(w, reg, cx, cz) }
+    let idx = w.chunks.len()
+    w.chunks.push(c)
+    w.chunk_idx.insert(key, idx.to_u32())
+    // neighbours need a remesh because their border faces may change
+    dirty_chunk_at(mut w, cx + 1i32, cz)
+    dirty_chunk_at(mut w, cx - 1i32, cz)
+    dirty_chunk_at(mut w, cx, cz + 1i32)
+    dirty_chunk_at(mut w, cx, cz - 1i32)
+    idx.to_i64()
+}
+
+/// Records a player edit on top of generated terrain (does not touch loaded chunk blocks unless present).
+pub fn world_record_edit(mut w: World, x: i32, y: i32, z: i32, id: u16) {
+    if y < -64i32 || y > 319i32 { return }
+    let cx = floor_div(x, 16i32)
+    let cz = floor_div(z, 16i32)
+    let key = ckey(cx, cz)
+    let lx = x - cx * 16i32
+    let lz = z - cz * 16i32
+    let yo = y + 64i32
+    let idx = (yo.to_u32() * 256u32) + (lz.to_u32() * 16u32) + lx.to_u32()
+    let i: u64 = 0u64
+    while i < w.edits.len() {
+        if w.edits[i].key == key && w.edits[i].idx == idx {
+            w.edits[i].id = id
+            return
+        }
+        i = i + 1u64
+    }
+    w.edits.push(EditRec { key, idx, id })
+}
+
+fn dirty_chunk_at(mut w: World, cx: i32, cz: i32) {
+    let ci = world_find_chunk(w, cx, cz)
+    if ci >= 0i64 { w.chunks[ci.to_u64()].dirty = true }
+}
+
+/// Sets a block in a loaded chunk, optionally records the edit and marks chunks dirty.
+pub fn world_set_block(mut w: World, reg: Registry, x: i32, y: i32, z: i32, id: u16, record: bool) {
+    if y < -64i32 || y > 319i32 { return }
+    let cx = floor_div(x, 16i32)
+    let cz = floor_div(z, 16i32)
+    let ci = world_find_chunk(w, cx, cz)
+    if ci < 0i64 { return }
+    let lx = x - cx * 16i32
+    let lz = z - cz * 16i32
+    let yo = y + 64i32
+    let bi = (yo.to_u64() * 256u64) + (lz.to_u64() * 16u64) + lx.to_u64()
+    let old = w.chunks[ci.to_u64()].blocks[bi]
+    if old == id { return }
+    w.chunks[ci.to_u64()].blocks[bi] = id
+    if yo > w.chunks[ci.to_u64()].max_yo { w.chunks[ci.to_u64()].max_yo = yo }
+    w.chunks[ci.to_u64()].dirty = true
+    if record { world_record_edit(mut w, x, y, z, id) }
+    // border edits also dirty neighbours
+    if lx == 0i32 { dirty_chunk_at(mut w, cx - 1i32, cz) }
+    if lx == 15i32 { dirty_chunk_at(mut w, cx + 1i32, cz) }
+    if lz == 0i32 { dirty_chunk_at(mut w, cx, cz - 1i32) }
+    if lz == 15i32 { dirty_chunk_at(mut w, cx, cz + 1i32) }
+    // relight if light levels may have changed
+    let old_light = reg.blocks[old.to_u64()].light
+    let new_light = reg.blocks[id.to_u64()].light
+    if old_light > 0u8 || new_light > 0u8 {
+        let ciu = ci.to_u64()
+        relight_chunk(mut w, ciu, reg)
+    }
+}
+
+fn relight_chunk(mut w: World, ci: u64, reg: Registry) {
+    recompute_chunk_light(mut w.chunks[ci], reg)
+}
+
+/// Highest non-air block y in a column (searches loaded chunks only).
+pub fn world_top_y(w: World, x: i32, z: i32) -> i32 {
+    let cx = floor_div(x, 16i32)
+    let cz = floor_div(z, 16i32)
+    let ci = world_find_chunk(w, cx, cz)
+    if ci < 0i64 { return 64i32 }
+    let lx = x - cx * 16i32
+    let lz = z - cz * 16i32
+    let c = w.chunks[ci.to_u64()]
+    let muty: i32 = c.max_yo
+    while muty >= 0i32 {
+        let bi = (muty.to_u64() * 256u64) + (lz.to_u64() * 16u64) + lx.to_u64()
+        if c.blocks[bi] != 0u16 { return muty - 64i32 }
+        muty = muty - 1i32
+    }
+    -64i32
+}
+
+/// Finds a safe spawn position near (0,0): highest solid block above sea level, on land.
+pub fn world_find_spawn(mut w: World, reg: Registry) -> (f32, f32, f32) {
+    let d: i32 = -2i32
+    while d <= 2i32 {
+        let e: i32 = -2i32
+        while e <= 2i32 {
+            let _ = world_ensure_chunk(mut w, reg, d, e)
+            e = e + 1i32
+        }
+        d = d + 1i32
+    }
+    let sx: i32 = 0i32
+    let sz: i32 = 0i32
+    let found: bool = false
+    let r: i32 = 0i32
+    while r < 400i32 && !found {
+        let a: i32 = -r
+        while a <= r && !found {
+            let xx = a
+            let zz = r
+            let h = terrain_height(w.seed, xx, zz)
+            let b = biome_for(w.seed, xx, zz, h)
+            if h > SEA_LEVEL + 1i32 && b != B_OCEAN && b != B_DEEP_OCEAN {
+                sx = xx
+                sz = zz
+                found = true
+            }
+            a = a + 1i32
+        }
+        r = r + 6i32
+    }
+    let cx = floor_div(sx, 16i32)
+    let cz = floor_div(sz, 16i32)
+    let _ = world_ensure_chunk(mut w, reg, cx, cz)
+    let top = world_top_y(w, sx, sz)
+    while top > SEA_LEVEL {
+        let bid = world_get_block(w, sx, top, sz)
+        let k = reg.blocks[bid.to_u64()].kind
+        if k == KIND_LEAVES || k == KIND_PILLAR { top = top - 1i32 } else { break }
+    }
+    let sy = if top < SEA_LEVEL { 70i32 } else { top + 1i32 }
+    w.spawn_x = sx.to_f32() + 0.5f32
+    w.spawn_y = sy.to_f32() + 0.01f32
+    w.spawn_z = sz.to_f32() + 0.5f32
+    (w.spawn_x, w.spawn_y, w.spawn_z)
+}
+
+// ---------------------------------------------------------------- generation
+
+fn set_local(mut blocks: Vec<u16>, cx: i32, cz: i32, wx: i32, yo: i32, wz: i32, id: u16, only_air: bool) {
+    let lx = wx - cx * 16i32
+    let lz = wz - cz * 16i32
+    if lx < 0i32 || lx >= 16i32 || lz < 0i32 || lz >= 16i32 || yo < 0i32 || yo >= WORLD_H { return }
+    let bi = (yo.to_u64() * 256u64) + (lz.to_u64() * 16u64) + lx.to_u64()
+    let cur = blocks[bi]
+    if only_air {
+        if cur == 0u16 { blocks[bi] = id }
+    } else {
+        if cur == 0u16 { blocks[bi] = id }
+    }
+}
+
+fn tree_density(b: u8) -> u64 {
+    if b == B_FOREST { return 12u64 }
+    if b == B_JUNGLE { return 14u64 }
+    if b == B_TAIGA { return 8u64 }
+    if b == B_SWAMP { return 4u64 }
+    if b == B_SAVANNA { return 3u64 }
+    if b == B_PLAINS { return 1u64 }
+    if b == B_SNOWY { return 1u64 }
+    0u64
+}
+
+fn place_leaves_blob(mut blocks: Vec<u16>, cx: i32, cz: i32, tx: i32, top_yo: i32, tz: i32, r: i32, leaf: u16, h: u64) {
+    let dx: i32 = -r
+    while dx <= r {
+        let dz: i32 = -r
+        while dz <= r {
+            if !(dx * dx + dz * dz > r * r + 1i32) {
+                if !(r >= 2i32 && (dx == r || dx == -r) && (dz == r || dz == -r) && ((h >> 3u64) & 1u64) == 0u64) {
+                    set_local(mut blocks, cx, cz, tx + dx, top_yo, tz + dz, leaf, true)
+                }
+            }
+            dz = dz + 1i32
+        }
+        dx = dx + 1i32
+    }
+}
+
+@overflow(wrap)
+fn place_tree_pass(mut blocks: Vec<u16>, pal: Palette, seed: u64, cx: i32, cz: i32) {
+    let hcx = cx - 1i32
+    while hcx <= cx + 1i32 {
+        let hcz = cz - 1i32
+        while hcz <= cz + 1i32 {
+            let i: u64 = 0u64
+            while i < 14u64 {
+                let h = hash3d(hcx, (i * 17u64 + 3u64).to_i32(), hcz, seed ^ 0x7A3E15u64)
+                let tx = hcx * 16i32 + (h & 15u64).to_i32()
+                let tz = hcz * 16i32 + ((h >> 8u64) & 15u64).to_i32()
+                let th = terrain_height(seed, tx, tz)
+                let tb = biome_for(seed, tx, tz, th)
+                let density = tree_density(tb)
+                if i < density {
+                    let base_yo = th + 1i32 + 64i32
+                    let r1 = (h >> 16u64) & 7u64
+                    let kind = tree_kind(tb, r1)
+                    let log = pal.oak_log
+                    let leaf = pal.oak_leaves
+                    if kind == 1u8 { log = pal.birch_log; leaf = pal.birch_leaves }
+                    else if kind == 2u8 { log = pal.spruce_log; leaf = pal.spruce_leaves }
+                    else if kind == 3u8 { log = pal.jungle_log; leaf = pal.jungle_leaves }
+                    else if kind == 4u8 { log = pal.acacia_log; leaf = pal.acacia_leaves }
+                    let tht: i32 = 4i32 + (r1 % 3u64).to_i32()
+                    if kind == 2u8 { tht = 6i32 + (r1 % 4u64).to_i32() }
+                    else if kind == 3u8 { tht = 6i32 + (r1 % 5u64).to_i32() }
+                    else if kind == 4u8 { tht = 4i32 + (r1 & 1u64).to_i32() }
+                    let top_yo = base_yo + tht - 1i32
+                    let ly: i32 = 0i32
+                    while ly < tht {
+                        set_local(mut blocks, cx, cz, tx, base_yo + ly, tz, log, false)
+                        ly = ly + 1i32
+                    }
+                    if kind == 3u8 {
+                        place_leaves_blob(mut blocks, cx, cz, tx, top_yo - 2i32, tz, 2i32, leaf, h)
+                        place_leaves_blob(mut blocks, cx, cz, tx, top_yo - 1i32, tz, 2i32, leaf, h >> 4u64)
+                        place_leaves_blob(mut blocks, cx, cz, tx, top_yo, tz, 2i32, leaf, h >> 8u64)
+                        place_leaves_blob(mut blocks, cx, cz, tx, top_yo + 1i32, tz, 1i32, leaf, h >> 12u64)
+                    } else if kind == 2u8 {
+                        place_leaves_blob(mut blocks, cx, cz, tx, top_yo - 4i32, tz, 2i32, leaf, 0u64)
+                        place_leaves_blob(mut blocks, cx, cz, tx, top_yo - 3i32, tz, 1i32, leaf, 1u64)
+                        place_leaves_blob(mut blocks, cx, cz, tx, top_yo - 2i32, tz, 2i32, leaf, 0u64)
+                        place_leaves_blob(mut blocks, cx, cz, tx, top_yo - 1i32, tz, 1i32, leaf, 0u64)
+                        place_leaves_blob(mut blocks, cx, cz, tx, top_yo, tz, 1i32, leaf, 1u64)
+                        place_leaves_blob(mut blocks, cx, cz, tx, top_yo + 1i32, tz, 0i32, leaf, 0u64)
+                    } else if kind == 4u8 {
+                        place_leaves_blob(mut blocks, cx, cz, tx, top_yo, tz, 2i32, leaf, 0u64)
+                        place_leaves_blob(mut blocks, cx, cz, tx, top_yo + 1i32, tz, 2i32, leaf, 3u64)
+                        place_leaves_blob(mut blocks, cx, cz, tx, top_yo + 2i32, tz, 1i32, leaf, 0u64)
+                    } else {
+                        place_leaves_blob(mut blocks, cx, cz, tx, top_yo - 2i32, tz, 2i32, leaf, h)
+                        place_leaves_blob(mut blocks, cx, cz, tx, top_yo - 1i32, tz, 2i32, leaf, h >> 4u64)
+                        place_leaves_blob(mut blocks, cx, cz, tx, top_yo, tz, 1i32, leaf, h >> 8u64)
+                        place_leaves_blob(mut blocks, cx, cz, tx, top_yo + 1i32, tz, 1i32, leaf, h >> 12u64)
+                    }
+                }
+                i = i + 1u64
+            }
+            hcz = hcz + 1i32
+        }
+        hcx = hcx + 1i32
+    }
+}
+
+fn tree_kind(tb: u8, r1: u64) -> u8 {
+    if tb == B_TAIGA || tb == B_SNOWY { return 2u8 }
+    if tb == B_JUNGLE { return 3u8 }
+    if tb == B_SAVANNA { return 4u8 }
+    if tb == B_FOREST && (r1 & 3u64) == 0u64 { return 1u8 }
+    0u8
+}
+
+@overflow(wrap)
+fn generate_chunk(w: World, reg: Registry, cx: i32, cz: i32) -> Chunk {
+    let pal = w.pal
+    let seed = w.seed
+    let c = chunk_new(cx, cz)
+    let heights = Vec.filled<i32>(256u64, SEA_LEVEL)
+    let biomes = Vec.filled<u8>(256u64, B_PLAINS)
+    let z: i32 = 0i32
+    while z < 16i32 {
+        let x: i32 = 0i32
+        while x < 16i32 {
+            let wx = cx * 16i32 + x
+            let wz = cz * 16i32 + z
+            let h = terrain_height(seed, wx, wz)
+            let b = biome_for(seed, wx, wz, h)
+            let ci = ((z * 16i32 + x).to_u64())
+            heights[ci] = h
+            biomes[ci] = b
+            c.biomes[ci] = b
+            // fill column
+            let top = pal.grass
+            let filler = pal.dirt
+            if b == B_BEACH { top = pal.sand; filler = pal.sand }
+            else if b == B_DESERT { top = pal.sand; filler = pal.sandstone }
+            else if b == B_OCEAN || b == B_DEEP_OCEAN {
+                if h < 52i32 { top = pal.gravel; filler = pal.gravel } else { top = pal.sand; filler = pal.sand }
+            } else if b == B_MOUNTAINS {
+                if h > 150i32 { top = pal.snow_block; filler = pal.stone }
+                else if h > 120i32 { top = pal.stone; filler = pal.stone }
+            } else if b == B_SNOWY { top = pal.snow_block; filler = pal.dirt }
+            else if b == B_TAIGA { if (hash2d(wx, wz, seed) & 3u64) == 0u64 { top = pal.snow_block } }
+            let yo: i32 = 0i32
+            while yo < WORLD_H {
+                let y = yo - 64i32
+                let id = pal.air
+                if yo == 0i32 {
+                    id = pal.bedrock
+                } else if yo <= 3i32 {
+                    let r = hash3d(wx, y, wz, seed ^ 0xBED123u64) & 3u64
+                    if r < (4u64 - yo.to_u64()) { id = pal.bedrock }
+                    else if y < 0i32 { id = pal.deepslate } else { id = pal.stone }
+                } else if y <= h {
+                    if y == h { id = top }
+                    else if y >= h - 3i32 { id = filler }
+                    else if y < 0i32 { id = pal.deepslate }
+                    else { id = pal.stone }
+                } else if y <= SEA_LEVEL && h < SEA_LEVEL {
+                    id = pal.water
+                }
+                let bi = (yo.to_u64() * 256u64) + (z.to_u64() * 16u64) + x.to_u64()
+                c.blocks[bi] = id
+                yo = yo + 1i32
+            }
+            x = x + 1i32
+        }
+        z = z + 1i32
+    }
+    // ---- caves via coarse 3D noise grid (4x4x4) with trilinear interpolation
+    let gsz: u64 = 5u64 * 5u64 * 97u64
+    let cave_a = Vec.filled<f32>(gsz, 0.0f32)
+    let cave_b = Vec.filled<f32>(gsz, 0.0f32)
+    let gy: i32 = 0i32
+    while gy <= 96i32 {
+        let gz: i32 = 0i32
+        while gz <= 4i32 {
+            let gx: i32 = 0i32
+            while gx <= 4i32 {
+                let wxf = (cx * 16i32 + gx * 4i32).to_f32()
+                let wyf = (gy * 4i32 - 64i32).to_f32()
+                let wzf = (cz * 16i32 + gz * 4i32).to_f32()
+                let gi = (gy.to_u64() * 25u64) + (gz.to_u64() * 5u64) + gx.to_u64()
+                cave_a[gi] = noise3(seed ^ 0xCAFE1u64, wxf * 0.028f32, wyf * 0.045f32, wzf * 0.028f32)
+                cave_b[gi] = noise3(seed ^ 0xBEEF2u64, wxf * 0.028f32 + 31.0f32, wyf * 0.045f32, wzf * 0.028f32)
+                gx = gx + 1i32
+            }
+            gz = gz + 1i32
+        }
+        gy = gy + 1i32
+    }
+    let z2: i32 = 0i32
+    while z2 < 16i32 {
+        let x2: i32 = 0i32
+        while x2 < 16i32 {
+            let ci = ((z2 * 16i32 + x2).to_u64())
+            let h = heights[ci]
+            let h_yo = h + 64i32
+            let gx = x2 / 4i32
+            let gz = z2 / 4i32
+            let fx = (x2 % 4i32).to_f32() * 0.25f32
+            let fz = (z2 % 4i32).to_f32() * 0.25f32
+            let yo_end = if h > SEA_LEVEL { h_yo } else { h_yo - 1i32 }
+            let yo: i32 = 8i32
+            while yo <= yo_end && yo < WORLD_H - 1i32 {
+                if yo == h_yo && h <= SEA_LEVEL + 1i32 { yo = yo + 1i32; continue }
+                let gyb = yo / 4i32
+                let fy = (yo % 4i32).to_f32() * 0.25f32
+                let i000 = (gyb.to_u64() * 25u64) + (gz.to_u64() * 5u64) + gx.to_u64()
+                let i001 = i000 + 1u64
+                let i010 = i000 + 5u64
+                let i011 = i010 + 1u64
+                let i100 = i000 + 25u64
+                let i101 = i100 + 1u64
+                let i110 = i100 + 5u64
+                let i111 = i110 + 1u64
+                let a00 = cave_a[i000] + (cave_a[i001] - cave_a[i000]) * fx
+                let a01 = cave_a[i010] + (cave_a[i011] - cave_a[i010]) * fx
+                let a10 = cave_a[i100] + (cave_a[i101] - cave_a[i100]) * fx
+                let a11 = cave_a[i110] + (cave_a[i111] - cave_a[i110]) * fx
+                let a0 = a00 + (a01 - a00) * fz
+                let a1 = a10 + (a11 - a10) * fz
+                let av = a0 + (a1 - a0) * fy
+                if av < 0.0f32 && av > -0.085f32 {
+                    let b00 = cave_b[i000] + (cave_b[i001] - cave_b[i000]) * fx
+                    let b01 = cave_b[i010] + (cave_b[i011] - cave_b[i010]) * fx
+                    let b10 = cave_b[i100] + (cave_b[i101] - cave_b[i100]) * fx
+                    let b11 = cave_b[i110] + (cave_b[i111] - cave_b[i110]) * fx
+                    let b0 = b00 + (b01 - b00) * fz
+                    let b1 = b10 + (b11 - b10) * fz
+                    let bv = b0 + (b1 - b0) * fy
+                    if bv < 0.0f32 && bv > -0.085f32 {
+                        let bi = (yo.to_u64() * 256u64) + (z2.to_u64() * 16u64) + x2.to_u64()
+                        let cur = c.blocks[bi]
+                        if cur != pal.air && cur != pal.bedrock && cur != pal.water && cur != pal.lava {
+                            if !(h <= SEA_LEVEL + 1i32 && yo >= h_yo - 1i32) {
+                                c.blocks[bi] = pal.air
+                            }
+                        }
+                    }
+                }
+                yo = yo + 1i32
+            }
+            x2 = x2 + 1i32
+        }
+        z2 = z2 + 1i32
+    }
+    // ---- ores
+    let z3: i32 = 0i32
+    while z3 < 16i32 {
+        let x3: i32 = 0i32
+        while x3 < 16i32 {
+            let ci = ((z3 * 16i32 + x3).to_u64())
+            let h_yo = heights[ci] + 64i32
+            let wx = cx * 16i32 + x3
+            let wz = cz * 16i32 + z3
+            let yo: i32 = 4i32
+            while yo < h_yo && yo < WORLD_H {
+                let bi = (yo.to_u64() * 256u64) + (z3.to_u64() * 16u64) + x3.to_u64()
+                let cur = c.blocks[bi]
+                if cur == pal.stone || cur == pal.deepslate {
+                    let y = yo - 64i32
+                    let ore = pick_ore(pal, seed, wx, y, wz)
+                    if ore != 0u16 { c.blocks[bi] = ore }
+                }
+                yo = yo + 1i32
+            }
+            x3 = x3 + 1i32
+        }
+        z3 = z3 + 1i32
+    }
+    // ---- trees (including neighbour chunks' trees crossing into this chunk)
+    place_tree_pass(mut c.blocks, pal, seed, cx, cz)
+    // ---- ground plants
+    let z4: i32 = 0i32
+    while z4 < 16i32 {
+        let x4: i32 = 0i32
+        while x4 < 16i32 {
+            let ci = ((z4 * 16i32 + x4).to_u64())
+            let h = heights[ci]
+            let b = biomes[ci]
+            let h_yo = h + 64i32
+            let wx = cx * 16i32 + x4
+            let wz = cz * 16i32 + z4
+            if h > SEA_LEVEL && h_yo + 2i32 < WORLD_H {
+                let bi = (h_yo.to_u64() * 256u64) + (z4.to_u64() * 16u64) + x4.to_u64()
+                let above = bi + 256u64
+                if c.blocks[above] == pal.air {
+                    let surface = c.blocks[bi]
+                    let r = hash2d(wx, wz, seed ^ 0x9123u64)
+                    let rv = (r & 1023u64).to_i32()
+                    if surface == pal.grass {
+                        if b == B_DESERT || b == B_SAVANNA {
+                            if rv < 12i32 { c.blocks[above] = pal.short_dry_grass }
+                            else if rv < 22i32 { c.blocks[above] = pal.tall_grass }
+                        } else if b == B_JUNGLE {
+                            if rv < 130i32 { c.blocks[above] = pal.short_grass }
+                            else if rv < 160i32 { c.blocks[above] = pal.fern }
+                        } else if b == B_TAIGA || b == B_SNOWY || b == B_FOREST {
+                            if rv < 62i32 { c.blocks[above] = pal.short_grass }
+                            else if rv < 82i32 { c.blocks[above] = pal.fern }
+                            else if rv < 86i32 { c.blocks[above] = pal.dandelion }
+                            else if rv < 88i32 { c.blocks[above] = pal.poppy }
+                            else if rv < 90i32 { c.blocks[above] = pal.cornflower }
+                        } else {
+                            if rv < 110i32 { c.blocks[above] = pal.short_grass }
+                            else if rv < 114i32 { c.blocks[above] = pal.dandelion }
+                            else if rv < 117i32 { c.blocks[above] = pal.poppy }
+                            else if rv < 119i32 { c.blocks[above] = pal.oxeye_daisy }
+                            else if rv < 121i32 { c.blocks[above] = pal.azure_bluet }
+                            else if rv < 123i32 { c.blocks[above] = pal.cornflower }
+                            else if rv < 124i32 { c.blocks[above] = pal.allium }
+                        }
+                    } else if surface == pal.sand {
+                        if b == B_DESERT {
+                            if rv < 5i32 {
+                                let ch = 1i32 + ((r >> 12u64) % 3u64).to_i32()
+                                let k: i32 = 0i32
+                                while k < ch && above + (k.to_u64() * 256u64) < 98304u64 {
+                                    let idx2 = above + (k.to_u64() * 256u64)
+                                    if c.blocks[idx2] == pal.air { c.blocks[idx2] = pal.cactus }
+                                    k = k + 1i32
+                                }
+                            } else if rv < 12i32 {
+                                c.blocks[above] = pal.dead_bush
+                            }
+                        } else if b == B_BEACH || h <= SEA_LEVEL + 2i32 {
+                            if rv < 14i32 {
+                                let ch = 1i32 + ((r >> 12u64) % 3u64).to_i32()
+                                let k: i32 = 0i32
+                                while k < ch {
+                                    let idx2 = above + (k.to_u64() * 256u64)
+                                    if idx2 < 98304u64 && c.blocks[idx2] == pal.air { c.blocks[idx2] = pal.sugar_cane }
+                                    k = k + 1i32
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            x4 = x4 + 1i32
+        }
+        z4 = z4 + 1i32
+    }
+    // ---- apply player edits recorded for this chunk
+    let key = ckey(cx, cz)
+    let ei: u64 = 0u64
+    while ei < w.edits.len() {
+        if w.edits[ei].key == key {
+            let bi = w.edits[ei].idx.to_u64()
+            if bi < 98304u64 { c.blocks[bi] = w.edits[ei].id }
+        }
+        ei = ei + 1u64
+    }
+    // ---- top scan
+    let top_yo: i32 = 0i32
+    let scanx: i32 = 0i32
+    while scanx < 16i32 {
+        let scanz: i32 = 0i32
+        while scanz < 16i32 {
+            let sy: i32 = WORLD_H - 1i32
+            while sy >= 0i32 {
+                let bi = (sy.to_u64() * 256u64) + (scanz.to_u64() * 16u64) + scanx.to_u64()
+                if c.blocks[bi] != 0u16 {
+                    if sy > top_yo { top_yo = sy }
+                    break
+                }
+                sy = sy - 1i32
+            }
+            scanz = scanz + 1i32
+        }
+        scanx = scanx + 1i32
+    }
+    c.max_yo = top_yo
+    // ---- lighting
+    recompute_chunk_light(mut c, reg)
+    c
+}
+
+fn pick_ore(pal: Palette, seed: u64, wx: i32, y: i32, wz: i32) -> u16 {
+    let h = hash3d(wx, y, wz, seed ^ 0x0FE123u64)
+    let r = h % 100000u64
+    let acc: u64 = 0u64
+    acc = acc + 1100u64
+    if r < acc { return pal.coal_ore }
+    if y < 64i32 {
+        acc = acc + (if y < 32i32 { 1500u64 } else { 900u64 })
+        if r < acc { return pal.iron_ore }
+    }
+    if y > 16i32 && y < 120i32 {
+        acc = acc + 650u64
+        if r < acc { return pal.copper_ore }
+    }
+    if y < 32i32 {
+        acc = acc + 300u64
+        if r < acc { return pal.gold_ore }
+        acc = acc + 550u64
+        if r < acc { return pal.redstone_ore }
+        acc = acc + 160u64
+        if r < acc { return pal.diamond_ore }
+        acc = acc + 220u64
+        if r < acc { return pal.lapis_ore }
+    }
+    if y > 0i32 && y < 60i32 {
+        acc = acc + 180u64
+        if r < acc { return pal.emerald_ore }
+    }
+    0u16
+}
+
+// ---------------------------------------------------------------- lighting
+
+fn recompute_chunk_light(mut c: Chunk, reg: Registry) {
+    let n: u64 = 98304u64
+    let i0: u64 = 0u64
+    while i0 < n {
+        c.light[i0] = 0u8
+        i0 = i0 + 1u64
+    }
+    // sky light columns
+    let x: i32 = 0i32
+    while x < 16i32 {
+        let z: i32 = 0i32
+        while z < 16i32 {
+            let yo: i32 = WORLD_H - 1i32
+            while yo >= 0i32 {
+                let bi = (yo.to_u64() * 256u64) + (z.to_u64() * 16u64) + x.to_u64()
+                let id = c.blocks[bi]
+                if is_opaque(reg, id) { break }
+                c.light[bi] = 15u8
+                yo = yo - 1i32
+            }
+            z = z + 1i32
+        }
+        x = x + 1i32
+    }
+    // block light sources
+    let bl = Vec.filled<u8>(n, 0u8)
+    let q = Vec.new<u32>()
+    let i: u64 = 0u64
+    while i < n {
+        let id = c.blocks[i]
+        if id != 0u16 {
+            let em = reg.blocks[id.to_u64()].light
+            if em > 0u8 {
+                bl[i] = em
+                q.push(i.to_u32())
+            }
+        }
+        i = i + 1u64
+    }
+    // flood fill
+    let head: u64 = 0u64
+    while head < q.len() {
+        let idx = q[head].to_u64()
+        head = head + 1u64
+        let lv = bl[idx]
+        if lv <= 1u8 { continue }
+        let lx = (idx & 15u64).to_i32()
+        let lz = ((idx >> 4u64) & 15u64).to_i32()
+        let yo = (idx >> 8u64).to_i32()
+        let nl = lv - 1u8
+        if lx > 0i32 { spread_light(mut c, mut bl, mut q, idx - 1u64, nl, reg) }
+        if lx < 15i32 { spread_light(mut c, mut bl, mut q, idx + 1u64, nl, reg) }
+        if lz > 0i32 { spread_light(mut c, mut bl, mut q, idx - 16u64, nl, reg) }
+        if lz < 15i32 { spread_light(mut c, mut bl, mut q, idx + 16u64, nl, reg) }
+        if yo > 0i32 { spread_light(mut c, mut bl, mut q, idx - 256u64, nl, reg) }
+        if yo < WORLD_H - 1i32 { spread_light(mut c, mut bl, mut q, idx + 256u64, nl, reg) }
+    }
+    let j: u64 = 0u64
+    while j < n {
+        let b = bl[j]
+        if b > c.light[j] { c.light[j] = b }
+        j = j + 1u64
+    }
+}
+
+fn spread_light(mut c: Chunk, mut bl: Vec<u8>, mut q: Vec<u32>, nidx: u64, nl: u8, reg: Registry) {
+    let nid = c.blocks[nidx]
+    if is_opaque(reg, nid) { return }
+    if bl[nidx] < nl {
+        bl[nidx] = nl
+        q.push(nidx.to_u32())
+    }
+}
+
+// ---------------------------------------------------------------- meshing
+
+/// True when a block fully blocks light and hides neighbouring faces.
+/// The asset pipeline's opaque flag only covers class == Block, so full-cube ores,
+/// crafting tables, barrels, etc. are classified here from kind + class.
+pub fn is_opaque(reg: Registry, id: u16) -> bool {
+    if id == 0u16 { return false }
+    let bd = reg.blocks[id.to_u64()]
+    if (bd.flags & (BF_LIQUID | BF_AIR | BF_CUTOUT)) != 0u16 { return false }
+    if (bd.flags & BF_OPAQUE) != 0u16 { return true }
+    if (bd.flags & BF_FULL) == 0u16 { return false }
+    let k = bd.kind
+    if k == KIND_CUBE_TRANSLUCENT { return false }
+    if k != KIND_CUBE && k != KIND_PILLAR && k != KIND_CUBE_ORIENTABLE { return false }
+    let c = bd.cls
+    if c == "GlassBlock" || c == "StainedGlassBlock" || c == "TintedGlassBlock" || c == "IceBlock" || c == "SlimeBlock" || c == "HoneyBlock" || c == "FrostedIceBlock" || c == "HalfTransparentBlock" || c == "WaterloggedTransparentBlock" || c == "LeavesBlock" { return false }
+    true
+}
+
+fn light_lut() -> [f32; 16] {
+    [0.0f32, 0.0228f32, 0.0597f32, 0.105f32, 0.157f32, 0.214f32, 0.277f32, 0.344f32,
+     0.416f32, 0.489f32, 0.567f32, 0.647f32, 0.731f32, 0.816f32, 0.908f32, 1.0f32]
+}
+
+fn face_tint(reg: Registry, id: u16, biome: u8) -> (u8, u8, u8) {
+    let flags = reg.blocks[id.to_u64()].flags
+    if (flags & BF_TINT) == 0u16 { return (255u8, 255u8, 255u8) }
+    let t = biome_tint(biome)
+    ((t.0 * 255.0f32).to_u8(), (t.1 * 255.0f32).to_u8(), (t.2 * 255.0f32).to_u8())
+}
+
+fn shade_color(lut: [f32; 16], level: u8, shade: f32, tr: u8, tg: u8, tb: u8) -> (u8, u8, u8) {
+    let lv = if level > 15u8 { 15u8 } else { level }
+    let b = (0.06f32 + 0.94f32 * lut[lv.to_u64()]) * shade
+    let r = b * (tr.to_f32() / 255.0f32) * 255.0f32
+    let g = b * (tg.to_f32() / 255.0f32) * 255.0f32
+    let bl = b * (tb.to_f32() / 255.0f32) * 255.0f32
+    (clamp_i32(r.to_i32(), 0i32, 255i32).to_u8(), clamp_i32(g.to_i32(), 0i32, 255i32).to_u8(), clamp_i32(bl.to_i32(), 0i32, 255i32).to_u8())
+}
+
+fn face_tile(reg: Registry, id: u16, face: u8) -> u16 {
+    let t = reg.blocks[id.to_u64()].tex
+    let primary: u64 = if face == 0u8 { ROLE_PX } else if face == 1u8 { ROLE_NX } else if face == 2u8 { ROLE_PY } else if face == 3u8 { ROLE_NY } else if face == 4u8 { ROLE_PZ } else { ROLE_NZ }
+    if t[primary] != 65535u16 { return t[primary] }
+    if face == 2u8 {
+        if t[ROLE_TOP] != 65535u16 { return t[ROLE_TOP] }
+    } else if face == 3u8 {
+        if t[ROLE_BOTTOM] != 65535u16 { return t[ROLE_BOTTOM] }
+    } else {
+        if t[ROLE_SIDE] != 65535u16 { return t[ROLE_SIDE] }
+    }
+    if t[ROLE_TEX] != 65535u16 { return t[ROLE_TEX] }
+    if t[ROLE_PY] != 65535u16 { return t[ROLE_PY] }
+    if t[ROLE_NX] != 65535u16 { return t[ROLE_NX] }
+    65535u16
+}
+
+fn emit_tri_quad(mut m: Mesh, ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32, cx: f32, cy: f32, cz: f32, dx: f32, dy: f32, dz: f32, au: f32, av: f32, bu: f32, bv: f32, cu: f32, cv: f32, du: f32, dv: f32, tile: u16, r: u8, g: u8, b: u8) {
+    if tile == 65535u16 { return }
+    let ti = tile.to_u64()
+    let tx = (ti % 128u64).to_f32() * 16.0f32
+    let ty = (ti / 128u64).to_f32() * 16.0f32
+    let e = 0.02f32
+    let s = 15.96f32
+    let u0 = (tx + e + au * s) / 2048.0f32
+    let v0 = (ty + e + av * s) / 2048.0f32
+    let u1 = (tx + e + bu * s) / 2048.0f32
+    let v1 = (ty + e + bv * s) / 2048.0f32
+    let u2 = (tx + e + cu * s) / 2048.0f32
+    let v2 = (ty + e + cv * s) / 2048.0f32
+    let u3 = (tx + e + du * s) / 2048.0f32
+    let v3 = (ty + e + dv * s) / 2048.0f32
+    // tri a,b,c
+    m.pos.push(ax); m.pos.push(ay); m.pos.push(az)
+    m.pos.push(bx); m.pos.push(by); m.pos.push(bz)
+    m.pos.push(cx); m.pos.push(cy); m.pos.push(cz)
+    m.uv.push(u0); m.uv.push(v0); m.uv.push(u1); m.uv.push(v1); m.uv.push(u2); m.uv.push(v2)
+    m.col.push(r); m.col.push(g); m.col.push(b); m.col.push(255u8)
+    m.col.push(r); m.col.push(g); m.col.push(b); m.col.push(255u8)
+    m.col.push(r); m.col.push(g); m.col.push(b); m.col.push(255u8)
+    // tri a,c,d
+    m.pos.push(ax); m.pos.push(ay); m.pos.push(az)
+    m.pos.push(cx); m.pos.push(cy); m.pos.push(cz)
+    m.pos.push(dx); m.pos.push(dy); m.pos.push(dz)
+    m.uv.push(u0); m.uv.push(v0); m.uv.push(u2); m.uv.push(v2); m.uv.push(u3); m.uv.push(v3)
+    m.col.push(r); m.col.push(g); m.col.push(b); m.col.push(255u8)
+    m.col.push(r); m.col.push(g); m.col.push(b); m.col.push(255u8)
+    m.col.push(r); m.col.push(g); m.col.push(b); m.col.push(255u8)
+    m.count = m.count + 6i32
+}
+
+/// Emits one face of an axis-aligned box in local block coordinates, offset by (bx,by,bz).
+fn emit_box_face(mut m: Mesh, bx: f32, by: f32, bz: f32, x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32, face: u8, tile: u16, r: u8, g: u8, b: u8) {
+    if face == 0u8 {
+        emit_tri_quad(mut m, bx + x1, by + y1, bz + z0, bx + x1, by + y1, bz + z1, bx + x1, by + y0, bz + z1, bx + x1, by + y0, bz + z0, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, tile, r, g, b)
+    } else if face == 1u8 {
+        emit_tri_quad(mut m, bx + x0, by + y1, bz + z1, bx + x0, by + y1, bz + z0, bx + x0, by + y0, bz + z0, bx + x0, by + y0, bz + z1, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, tile, r, g, b)
+    } else if face == 2u8 {
+        emit_tri_quad(mut m, bx + x0, by + y1, bz + z0, bx + x0, by + y1, bz + z1, bx + x1, by + y1, bz + z1, bx + x1, by + y1, bz + z0, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, tile, r, g, b)
+    } else if face == 3u8 {
+        emit_tri_quad(mut m, bx + x0, by + y0, bz + z0, bx + x1, by + y0, bz + z0, bx + x1, by + y0, bz + z1, bx + x0, by + y0, bz + z1, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, tile, r, g, b)
+    } else if face == 4u8 {
+        emit_tri_quad(mut m, bx + x0, by + y1, bz + z1, bx + x1, by + y1, bz + z1, bx + x1, by + y0, bz + z1, bx + x0, by + y0, bz + z1, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, tile, r, g, b)
+    } else {
+        emit_tri_quad(mut m, bx + x1, by + y1, bz + z0, bx + x0, by + y1, bz + z0, bx + x0, by + y0, bz + z0, bx + x1, by + y0, bz + z0, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, tile, r, g, b)
+    }
+}
+
+fn face_shade(face: u8) -> f32 {
+    if face == 2u8 { 1.0f32 } else if face == 3u8 { 0.5f32 } else if face == 0u8 || face == 1u8 { 0.8f32 } else { 0.62f32 }
+}
+
+fn face_dir(face: u8) -> (i32, i32, i32) {
+    if face == 0u8 { (1i32, 0i32, 0i32) }
+    else if face == 1u8 { (-1i32, 0i32, 0i32) }
+    else if face == 2u8 { (0i32, 1i32, 0i32) }
+    else if face == 3u8 { (0i32, -1i32, 0i32) }
+    else if face == 4u8 { (0i32, 0i32, 1i32) }
+    else { (0i32, 0i32, -1i32) }
+}
+
+pub fn chunk_kind_cross(kind: u8) -> bool {
+    kind == KIND_CROSS || kind == KIND_CROP || kind == KIND_SUGARCANE || kind == KIND_VINES || kind == KIND_TORCH || kind == KIND_LADDER || kind == KIND_RAIL || kind == KIND_LILY_PAD || kind == KIND_SIGN || kind == KIND_HANGING_SIGN || kind == KIND_BANNER || kind == KIND_FLOWER_POT || kind == KIND_CANDLE || kind == KIND_BUTTON || kind == KIND_PRESSURE_PLATE || kind == KIND_CHAIN || kind == KIND_LANTERN || kind == KIND_BREWING_STAND || kind == KIND_CAMPFIRE
+}
+
+/// Emits a full or inset box for a block with culling against neighbour blocks.
+fn emit_block_box(w: World, reg: Registry, mut m: Mesh, wx: i32, wy: i32, wz: i32, id: u16, biome: u8, x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32, cull: bool, lut: [f32; 16]) {
+    let bx = (((wx % 16i32) + 16i32) % 16i32).to_f32()
+    let by = wy.to_f32()
+    let bz = (((wz % 16i32) + 16i32) % 16i32).to_f32()
+    let tr = face_tint(reg, id, biome)
+    let f: i32 = 0i32
+    while f < 6i32 {
+        let face = f.to_u8()
+        let d = face_dir(face)
+        let nx = wx + d.0
+        let ny = wy + d.1
+        let nz = wz + d.2
+        let skip = false
+        if cull {
+            let nid = world_get_block(w, nx, ny, nz)
+            if nid != 0u16 {
+                let nkind = reg.blocks[nid.to_u64()].kind
+                if is_opaque(reg, nid) { skip = true }
+                else if nid == id && !chunk_kind_cross(nkind) { skip = true }
+            }
+        }
+        if !skip {
+            let nlvl = world_get_light(w, nx, ny, nz)
+            let clvl = world_get_light(w, wx, wy, wz)
+            let lvl = if nlvl > clvl { nlvl } else { clvl }
+            let col = shade_color(lut, lvl, face_shade(face), tr.0, tr.1, tr.2)
+            let tile = face_tile(reg, id, face)
+            emit_box_face(mut m, bx, by, bz, x0, y0, z0, x1, y1, z1, face, tile, col.0, col.1, col.2)
+        }
+        f = f + 1i32
+    }
+}
+
+fn emit_cross_plant(w: World, reg: Registry, mut m: Mesh, wx: i32, wy: i32, wz: i32, id: u16, biome: u8, height: f32, width: f32, lut: [f32; 16]) {
+    let tr = face_tint(reg, id, biome)
+    let lvl = world_get_light(w, wx, wy, wz)
+    let col = shade_color(lut, lvl, 1.0f32, tr.0, tr.1, tr.2)
+    let tile = face_tile(reg, id, 1u8)
+    let bx = (((wx % 16i32) + 16i32) % 16i32).to_f32()
+    let by = wy.to_f32()
+    let bz = (((wz % 16i32) + 16i32) % 16i32).to_f32()
+    let lo = 0.5f32 - width * 0.5f32
+    let hi = 0.5f32 + width * 0.5f32
+    let h = height
+    // two crossed quads (culling disabled so both sides render)
+    emit_tri_quad(mut m, bx + lo, by, bz + lo, bx + hi, by, bz + hi, bx + hi, by + h, bz + hi, bx + lo, by + h, bz + lo, 0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, tile, col.0, col.1, col.2)
+    emit_tri_quad(mut m, bx + hi, by, bz + lo, bx + lo, by, bz + hi, bx + lo, by + h, bz + hi, bx + hi, by + h, bz + lo, 0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, tile, col.0, col.1, col.2)
+}
+
+fn emit_liquid(w: World, reg: Registry, mut m: Mesh, wx: i32, wy: i32, wz: i32, id: u16, biome: u8, lut: [f32; 16]) {
+    let above = world_get_block(w, wx, wy + 1i32, wz)
+    let h: f32 = if above == id { 1.0f32 } else { 0.875f32 }
+    let tr = face_tint(reg, id, biome)
+    let bx = (((wx % 16i32) + 16i32) % 16i32).to_f32()
+    let by = wy.to_f32()
+    let bz = (((wz % 16i32) + 16i32) % 16i32).to_f32()
+    let f: i32 = 0i32
+    while f < 6i32 {
+        let face = f.to_u8()
+        let d = face_dir(face)
+        let nx = wx + d.0
+        let ny = wy + d.1
+        let nz = wz + d.2
+        let nid = world_get_block(w, nx, ny, nz)
+        let skip = false
+        if nid == id { skip = true }
+        else if is_opaque(reg, nid) { skip = true }
+        if face == 2u8 && above == id { skip = true }
+        if !skip {
+            let nl = world_get_light(w, nx, ny, nz)
+            let cl = world_get_light(w, wx, wy, wz)
+            let lvl = if nl > cl { nl } else { cl }
+            let col = shade_color(lut, lvl, face_shade(face), tr.0, tr.1, tr.2)
+            let tile = face_tile(reg, id, face)
+            let sy1 = if face == 3u8 { 0.0f32 } else { h }
+            emit_box_face(mut m, bx, by, bz, 0.0f32, 0.0f32, 0.0f32, 1.0f32, sy1, 1.0f32, face, tile, col.0, col.1, col.2)
+        }
+        f = f + 1i32
+    }
+}
+
+pub fn world_mesh_chunk(mut w: World, reg: Registry, idx: u64) {
+    let cx = w.chunks[idx].cx
+    let cz = w.chunks[idx].cz
+    let max_yo = w.chunks[idx].max_yo
+    let solid = mesh_new()
+    let trans = mesh_new()
+    let lut = light_lut()
+    let air = w.pal.air
+    let water = w.pal.water
+    let yo: i32 = 0i32
+    while yo <= max_yo {
+        let wy = yo - 64i32
+        let lz: i32 = 0i32
+        while lz < 16i32 {
+            let wz = cz * 16i32 + lz
+            let lx: i32 = 0i32
+            while lx < 16i32 {
+                let cidx = (yo.to_u64() * 256u64) + (lz.to_u64() * 16u64) + lx.to_u64()
+                let id = w.chunks[idx].blocks[cidx]
+                if id != air {
+                    let wx = cx * 16i32 + lx
+                    let kind = reg.blocks[id.to_u64()].kind
+                    let biome = w.chunks[idx].biomes[(lz * 16i32 + lx).to_u64()]
+                    if chunk_kind_cross(kind) {
+                        let h: f32 = 0.92f32
+                        let wd: f32 = 0.72f32
+                        if kind == KIND_TORCH || kind == KIND_LANTERN || kind == KIND_CHAIN || kind == KIND_CANDLE { h = 0.62f32; wd = 0.16f32 }
+                        else if kind == KIND_SUGARCANE || kind == KIND_BANNER { h = 1.0f32; wd = 0.6f32 }
+                        emit_cross_plant(w, reg, mut solid, wx, wy, wz, id, biome, h, wd, lut)
+                    } else if kind == KIND_SLAB {
+                        emit_block_box(w, reg, mut solid, wx, wy, wz, id, biome, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.5f32, 1.0f32, false, lut)
+                    } else if kind == KIND_STAIRS {
+                        emit_block_box(w, reg, mut solid, wx, wy, wz, id, biome, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.5f32, 1.0f32, false, lut)
+                        emit_block_box(w, reg, mut solid, wx, wy, wz, id, biome, 0.0f32, 0.5f32, 0.0f32, 0.5f32, 1.0f32, 1.0f32, false, lut)
+                    } else if kind == KIND_CARPET {
+                        emit_block_box(w, reg, mut solid, wx, wy, wz, id, biome, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0625f32, 1.0f32, false, lut)
+                    } else if kind == KIND_SNOW_LAYER {
+                        emit_block_box(w, reg, mut solid, wx, wy, wz, id, biome, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.125f32, 1.0f32, false, lut)
+                    } else if kind == KIND_CACTUS {
+                        emit_block_box(w, reg, mut solid, wx, wy, wz, id, biome, 0.0625f32, 0.0f32, 0.0625f32, 0.9375f32, 1.0f32, 0.9375f32, false, lut)
+                    } else if kind == KIND_FARMLAND {
+                        emit_block_box(w, reg, mut solid, wx, wy, wz, id, biome, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.9375f32, 1.0f32, false, lut)
+                    } else if kind == KIND_CHEST {
+                        emit_block_box(w, reg, mut solid, wx, wy, wz, id, biome, 0.0625f32, 0.0f32, 0.0625f32, 0.9375f32, 0.875f32, 0.9375f32, false, lut)
+                    } else if kind == KIND_BED {
+                        emit_block_box(w, reg, mut solid, wx, wy, wz, id, biome, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.5625f32, 1.0f32, false, lut)
+                    } else if kind == KIND_FENCE || kind == KIND_FENCE_GATE || kind == KIND_WALL {
+                        emit_block_box(w, reg, mut solid, wx, wy, wz, id, biome, 0.25f32, 0.0f32, 0.25f32, 0.75f32, 1.0f32, 0.75f32, false, lut)
+                    } else if kind == KIND_PANE {
+                        emit_block_box(w, reg, mut solid, wx, wy, wz, id, biome, 0.4375f32, 0.0f32, 0.4375f32, 0.5625f32, 1.0f32, 0.5625f32, false, lut)
+                    } else if kind == KIND_DOOR || kind == KIND_TRAPDOOR {
+                        emit_block_box(w, reg, mut solid, wx, wy, wz, id, biome, 0.0f32, 0.0f32, 0.0f32, 0.1875f32, 1.0f32, 1.0f32, false, lut)
+                    } else if kind == KIND_LIQUID {
+                        if id == water {
+                            emit_liquid(w, reg, mut trans, wx, wy, wz, id, biome, lut)
+                        } else {
+                            emit_liquid(w, reg, mut solid, wx, wy, wz, id, biome, lut)
+                        }
+                    } else if kind == KIND_CUBE_TRANSLUCENT {
+                        emit_block_box(w, reg, mut trans, wx, wy, wz, id, biome, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, true, lut)
+                    } else {
+                        emit_block_box(w, reg, mut solid, wx, wy, wz, id, biome, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, true, lut)
+                    }
+                }
+                lx = lx + 1i32
+            }
+            lz = lz + 1i32
+        }
+        yo = yo + 1i32
+    }
+    w.chunks[idx].mesh = solid
+    w.chunks[idx].trans = trans
+    w.chunks[idx].dirty = false
+}

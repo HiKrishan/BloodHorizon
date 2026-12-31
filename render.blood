@@ -1,0 +1,404 @@
+// render.blood - sky, world rendering, block raycasting, mobs, items and overlays.
+namespace bloodhorizon
+
+@derive(Copy)
+pub struct RayHit {
+    pub hit: bool
+    pub bx: i32
+    pub by: i32
+    pub bz: i32
+    pub face: u8
+    pub dist: f32
+}
+
+pub fn ray_miss() -> RayHit {
+    RayHit { hit: false, bx: 0i32, by: 0i32, bz: 0i32, face: 0u8, dist: 0.0f32 }
+}
+
+/// Sun elevation derived daylight factor in 0..1 (0 = night, 1 = full day).
+pub fn sky_brightness(t: f64) -> f32 {
+    let f = fmod_pos((t / 24000.0f64).to_f32(), 1.0f32)
+    let elev = std.f32.sin(f * 6.2831853f32)
+    clamp_f32((elev + 0.12f32) / 0.32f32, 0.0f32, 1.0f32)
+}
+
+pub fn sky_sun_elev(t: f64) -> f32 {
+    let f = fmod_pos((t / 24000.0f64).to_f32(), 1.0f32)
+    std.f32.sin(f * 6.2831853f32)
+}
+
+pub fn sky_colors(t: f64) -> (f32, f32, f32) {
+    let elev = sky_sun_elev(t)
+    let d = clamp_f32((elev + 0.12f32) / 0.32f32, 0.0f32, 1.0f32)
+    // base: night -> day
+    let nr = 0.015f32; let ng = 0.025f32; let nb = 0.07f32
+    let dr = 0.47f32; let dg = 0.66f32; let db = 1.0f32
+    let r = nr + (dr - nr) * d
+    let gg = ng + (dg - ng) * d
+    let b = nb + (db - nb) * d
+    // sunrise / sunset glow
+    let glow = clamp_f32(1.0f32 - std.f32.abs(elev) / 0.28f32, 0.0f32, 1.0f32)
+    if glow > 0.0f32 {
+        let k = glow * 0.55f32
+        r = r * (1.0f32 - k) + 0.95f32 * k
+        gg = gg * (1.0f32 - k) + 0.46f32 * k
+        b = b * (1.0f32 - k) + 0.25f32 * k
+    }
+    (r, gg, b)
+}
+
+/// Camera forward vector from yaw/pitch in degrees.
+pub fn view_dir(yaw: f32, pitch: f32) -> (f32, f32, f32) {
+    let yr = yaw * 0.017453292f32
+    let pr = pitch * 0.017453292f32
+    let ch = std.f32.cos(pr)
+    let x = -std.f32.sin(yr) * ch
+    let y = -std.f32.sin(pr)
+    let z = std.f32.cos(yr) * ch
+    (x, y, z)
+}
+
+/// Voxel DDA raycast against targetable blocks (anything not air and not liquid).
+pub fn raycast_block(w: World, reg: Registry, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32, max_d: f32) -> RayHit {
+    let x = floor_i32(ox)
+    let y = floor_i32(oy)
+    let z = floor_i32(oz)
+    let sx: i32 = if dx > 0.0f32 { 1i32 } else if dx < 0.0f32 { -1i32 } else { 0i32 }
+    let sy: i32 = if dy > 0.0f32 { 1i32 } else if dy < 0.0f32 { -1i32 } else { 0i32 }
+    let sz: i32 = if dz > 0.0f32 { 1i32 } else if dz < 0.0f32 { -1i32 } else { 0i32 }
+    let tdx: f32 = if sx != 0i32 { std.f32.abs(1.0f32 / dx) } else { 1.0e30f32 }
+    let tdy: f32 = if sy != 0i32 { std.f32.abs(1.0f32 / dy) } else { 1.0e30f32 }
+    let tdz: f32 = if sz != 0i32 { std.f32.abs(1.0f32 / dz) } else { 1.0e30f32 }
+    let tmx: f32 = if sx > 0i32 { ((x + 1i32).to_f32() - ox) * tdx } else if sx < 0i32 { (ox - x.to_f32()) * tdx } else { 1.0e30f32 }
+    let tmy: f32 = if sy > 0i32 { ((y + 1i32).to_f32() - oy) * tdy } else if sy < 0i32 { (oy - y.to_f32()) * tdy } else { 1.0e30f32 }
+    let tmz: f32 = if sz > 0i32 { ((z + 1i32).to_f32() - oz) * tdz } else if sz < 0i32 { (oz - z.to_f32()) * tdz } else { 1.0e30f32 }
+    let t: f32 = 0.0f32
+    let face: u8 = 0u8
+    let guard: i32 = 0i32
+    while guard < 256i32 {
+        if tmx < tmy && tmx < tmz {
+            x = x + sx
+            t = tmx
+            tmx = tmx + tdx
+            face = if sx > 0i32 { 1u8 } else { 0u8 }
+        } else if tmy < tmz {
+            y = y + sy
+            t = tmy
+            tmy = tmy + tdy
+            face = if sy > 0i32 { 3u8 } else { 2u8 }
+        } else {
+            z = z + sz
+            t = tmz
+            tmz = tmz + tdz
+            face = if sz > 0i32 { 5u8 } else { 4u8 }
+        }
+        if t > max_d { break }
+        if y < -64i32 || y > 319i32 { break }
+        let id = world_get_block(w, x, y, z)
+        if id != 0u16 {
+            let f = reg.blocks[id.to_u64()].flags
+            if (f & BF_LIQUID) == 0u16 && (f & BF_AIR) == 0u16 {
+                return RayHit { hit: true, bx: x, by: y, bz: z, face, dist: t }
+            }
+        }
+        guard = guard + 1i32
+    }
+    ray_miss()
+}
+
+// ---------------------------------------------------------------- immediate helpers
+
+fn cube_emit(x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32, r: f32, gg: f32, b: f32, a: f32) needs { OpenGL32 } {
+    // top
+    OpenGL32.gl_color4f(r, gg, b, a)
+    OpenGL32.gl_begin(GL_QUADS)
+    OpenGL32.gl_vertex3f(x0, y1, z0); OpenGL32.gl_vertex3f(x0, y1, z1); OpenGL32.gl_vertex3f(x1, y1, z1); OpenGL32.gl_vertex3f(x1, y1, z0)
+    OpenGL32.gl_end()
+    // bottom
+    OpenGL32.gl_color4f(r * 0.55f32, gg * 0.55f32, b * 0.55f32, a)
+    OpenGL32.gl_begin(GL_QUADS)
+    OpenGL32.gl_vertex3f(x0, y0, z0); OpenGL32.gl_vertex3f(x1, y0, z0); OpenGL32.gl_vertex3f(x1, y0, z1); OpenGL32.gl_vertex3f(x0, y0, z1)
+    OpenGL32.gl_end()
+    // +-X
+    OpenGL32.gl_color4f(r * 0.8f32, gg * 0.8f32, b * 0.8f32, a)
+    OpenGL32.gl_begin(GL_QUADS)
+    OpenGL32.gl_vertex3f(x1, y0, z0); OpenGL32.gl_vertex3f(x1, y0, z1); OpenGL32.gl_vertex3f(x1, y1, z1); OpenGL32.gl_vertex3f(x1, y1, z0)
+    OpenGL32.gl_vertex3f(x0, y0, z1); OpenGL32.gl_vertex3f(x0, y0, z0); OpenGL32.gl_vertex3f(x0, y1, z0); OpenGL32.gl_vertex3f(x0, y1, z1)
+    OpenGL32.gl_end()
+    // +-Z
+    OpenGL32.gl_color4f(r * 0.66f32, gg * 0.66f32, b * 0.66f32, a)
+    OpenGL32.gl_begin(GL_QUADS)
+    OpenGL32.gl_vertex3f(x0, y0, z1); OpenGL32.gl_vertex3f(x1, y0, z1); OpenGL32.gl_vertex3f(x1, y1, z1); OpenGL32.gl_vertex3f(x0, y1, z1)
+    OpenGL32.gl_vertex3f(x1, y0, z0); OpenGL32.gl_vertex3f(x0, y0, z0); OpenGL32.gl_vertex3f(x0, y1, z0); OpenGL32.gl_vertex3f(x1, y1, z0)
+    OpenGL32.gl_end()
+}
+
+fn render_celestial(mut g: Game, ex: f32, ey: f32, ez: f32, sr: f32, sg: f32, sb: f32, far: f32) needs { OpenGL32 } {
+    let f = fmod_pos((g.time_ticks / 24000.0f64).to_f32(), 1.0f32)
+    let ang = f * 6.2831853f32
+    // sun orbits in the XY plane: rises in +X (east), sets in -X (west)
+    let sun_x = std.f32.cos(ang)
+    let sun_y = std.f32.sin(ang)
+    // in-plane perpendicular for billboard width, world Z for billboard height
+    let ux = -sun_y; let uy = sun_x
+    let dist = far * 0.72f32
+    OpenGL32.gl_disable(GL_FOG)
+    OpenGL32.gl_disable(GL_TEXTURE_2D)
+    OpenGL32.gl_disable(GL_DEPTH_TEST)
+    OpenGL32.gl_disable(GL_ALPHA_TEST)
+    OpenGL32.gl_enable(GL_BLEND)
+    OpenGL32.gl_blend_func(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+    // stars (fixed pseudo-random points on the upper hemisphere)
+    let night = clamp_f32(1.0f32 - (sun_y + 0.12f32) / 0.3f32, 0.0f32, 1.0f32)
+    if night > 0.01f32 {
+        OpenGL32.gl_point_size(2.0f32)
+        OpenGL32.gl_color4f(1.0f32, 1.0f32, 1.0f32, night)
+        OpenGL32.gl_begin(GL_POINTS)
+        let si: i32 = 0i32
+        while si < 260i32 {
+            let a1 = ((si * 7919i32 + 13i32) % 360i32).to_f32() * 0.017453292f32
+            let a2 = (((si * 104729i32 + 7i32) % 180i32) - 20i32).to_f32() * 0.017453292f32
+            let c2 = std.f32.cos(a2)
+            OpenGL32.gl_vertex3f(ex + std.f32.cos(a1) * c2 * dist * 1.4f32, ey + std.f32.sin(a2) * dist * 1.4f32, ez + std.f32.sin(a1) * c2 * dist * 1.4f32)
+            si = si + 1i32
+        }
+        OpenGL32.gl_end()
+        OpenGL32.gl_point_size(1.0f32)
+    }
+    // sun
+    if sun_y > -0.25f32 {
+        let cx = ex + sun_x * dist; let cy = ey + sun_y * dist; let cz = ez
+        let s = dist * 0.075f32
+        let k = clamp_f32((sun_y + 0.25f32) / 0.4f32, 0.0f32, 1.0f32)
+        let low = clamp_f32(1.0f32 - sun_y * 3.0f32, 0.0f32, 1.0f32)
+        OpenGL32.gl_color4f(1.0f32, 0.95f32 - 0.35f32 * low, 0.72f32 - 0.4f32 * low, k)
+        OpenGL32.gl_begin(GL_QUADS)
+        OpenGL32.gl_vertex3f(cx - ux * s, cy - uy * s, cz - s)
+        OpenGL32.gl_vertex3f(cx + ux * s, cy + uy * s, cz - s)
+        OpenGL32.gl_vertex3f(cx + ux * s, cy + uy * s, cz + s)
+        OpenGL32.gl_vertex3f(cx - ux * s, cy - uy * s, cz + s)
+        OpenGL32.gl_end()
+    }
+    // moon
+    if sun_y < 0.3f32 {
+        let cx = ex - sun_x * dist; let cy = ey - sun_y * dist; let cz = ez
+        let s = dist * 0.05f32
+        let k = clamp_f32((0.3f32 - sun_y) / 0.4f32, 0.0f32, 1.0f32)
+        OpenGL32.gl_color4f(0.86f32, 0.88f32, 0.95f32, k)
+        OpenGL32.gl_begin(GL_QUADS)
+        OpenGL32.gl_vertex3f(cx - ux * s, cy - uy * s, cz - s)
+        OpenGL32.gl_vertex3f(cx + ux * s, cy + uy * s, cz - s)
+        OpenGL32.gl_vertex3f(cx + ux * s, cy + uy * s, cz + s)
+        OpenGL32.gl_vertex3f(cx - ux * s, cy - uy * s, cz + s)
+        OpenGL32.gl_end()
+    }
+    OpenGL32.gl_disable(GL_BLEND)
+    OpenGL32.gl_enable(GL_DEPTH_TEST)
+    OpenGL32.gl_enable(GL_TEXTURE_2D)
+    OpenGL32.gl_enable(GL_FOG)
+}
+
+fn mixc(a: f32, b: f32, k: f32) -> f32 { a + (b - a) * k }
+
+fn render_mob(mut g: Game, m: Mob) needs { OpenGL32 } {
+    let w = mob_width(m.kind)
+    let h = mob_height(m.kind)
+    let col = mob_color(m.kind)
+    let hcol = mob_head_color(m.kind)
+    let r = col.0; let gg = col.1; let b = col.2
+    let hr = hcol.0; let hg = hcol.1; let hb = hcol.2
+    if m.hurt_t > 0.0f32 {
+        r = mixc(r, 1.0f32, 0.55f32); gg = mixc(gg, 0.15f32, 0.55f32); b = mixc(b, 0.15f32, 0.55f32)
+        hr = mixc(hr, 1.0f32, 0.55f32); hg = mixc(hg, 0.15f32, 0.55f32); hb = mixc(hb, 0.15f32, 0.55f32)
+    }
+    if m.kind == MOB_CREEPER && m.fuse > 0.0f32 {
+        let k = 0.5f32 + 0.5f32 * std.f32.sin(m.fuse * 38.0f32)
+        r = mixc(r, 1.0f32, k); gg = mixc(gg, 1.0f32, k); b = mixc(b, 1.0f32, k)
+        hr = mixc(hr, 1.0f32, k); hg = mixc(hg, 1.0f32, k); hb = mixc(hb, 1.0f32, k)
+    }
+    if m.burning > 0.0f32 { r = mixc(r, 1.0f32, 0.35f32); gg = mixc(gg, 0.5f32, 0.35f32) }
+    let hw = w * 0.5f32
+    OpenGL32.gl_push_matrix()
+    OpenGL32.gl_translatef(m.x, m.y, m.z)
+    OpenGL32.gl_rotatef(m.yaw, 0.0f32, 1.0f32, 0.0f32)
+    if m.kind == MOB_SPIDER {
+        // low wide body + head
+        cube_emit(-hw * 0.72f32, 0.12f32, -hw * 1.0f32, hw * 0.72f32, 0.55f32, hw * 0.42f32, r, gg, b, 1.0f32)
+        cube_emit(-hw * 0.42f32, 0.14f32, hw * 0.3f32, hw * 0.42f32, 0.5f32, hw * 0.95f32, hr, hg, hb, 1.0f32)
+    } else if m.kind == MOB_CHICKEN {
+        cube_emit(-0.18f32, 0.2f32, -0.24f32, 0.18f32, 0.48f32, 0.22f32, r, gg, b, 1.0f32)
+        cube_emit(-0.11f32, 0.48f32, 0.02f32, 0.11f32, 0.66f32, 0.2f32, hr, hg, hb, 1.0f32)
+    } else if mob_hostile(m.kind) {
+        // biped: two legs, torso, head
+        let lw = hw * 0.32f32
+        cube_emit(-hw * 0.5f32, 0.0f32, -lw, -hw * 0.5f32 + lw * 2.0f32, h * 0.4f32, lw, r, gg, b, 1.0f32)
+        cube_emit(hw * 0.5f32 - lw * 2.0f32, 0.0f32, -lw, hw * 0.5f32, h * 0.4f32, lw, r, gg, b, 1.0f32)
+        cube_emit(-hw * 0.82f32, h * 0.38f32, -hw * 0.42f32, hw * 0.82f32, h * 0.82f32, hw * 0.42f32, r, gg, b, 1.0f32)
+        let hs = h * 0.28f32
+        cube_emit(-hs * 0.55f32, h - hs, -hs * 0.45f32, hs * 0.55f32, h, hs * 0.62f32, hr, hg, hb, 1.0f32)
+        // arms for zombie/skeleton
+        if m.kind == MOB_ZOMBIE || m.kind == MOB_SKELETON {
+            cube_emit(-hw * 0.82f32, h * 0.56f32, hw * 0.42f32, -hw * 0.82f32 + hw * 0.34f32, h * 0.74f32, hw * 1.2f32, r, gg, b, 1.0f32)
+            cube_emit(hw * 0.82f32 - hw * 0.34f32, h * 0.56f32, hw * 0.42f32, hw * 0.82f32, h * 0.74f32, hw * 1.2f32, r, gg, b, 1.0f32)
+        }
+    } else {
+        // quadruped: four legs, barrel body, head
+        let lw = hw * 0.26f32
+        let lx = hw * 0.62f32 - lw
+        let lz = hw * 0.72f32
+        cube_emit(-lx - lw, 0.0f32, lz, -lx + lw, h * 0.42f32, lz + lw * 2.0f32, r, gg, b, 1.0f32)
+        cube_emit(lx - lw, 0.0f32, lz, lx + lw, h * 0.42f32, lz + lw * 2.0f32, r, gg, b, 1.0f32)
+        cube_emit(-lx - lw, 0.0f32, -lz - lw * 2.0f32, -lx + lw, h * 0.42f32, -lz, r, gg, b, 1.0f32)
+        cube_emit(lx - lw, 0.0f32, -lz - lw * 2.0f32, lx + lw, h * 0.42f32, -lz, r, gg, b, 1.0f32)
+        cube_emit(-hw * 0.72f32, h * 0.32f32, -hw * 0.95f32, hw * 0.72f32, h * 0.86f32, hw * 0.85f32, r, gg, b, 1.0f32)
+        let hs = h * 0.42f32
+        cube_emit(-hs * 0.62f32, h * 0.52f32, hw * 0.7f32, hs * 0.62f32, h * 0.52f32 + hs, hw * 0.7f32 + hs, hr, hg, hb, 1.0f32)
+    }
+    OpenGL32.gl_pop_matrix()
+}
+
+fn render_item_ent(mut g: Game, e: ItemEnt) needs { OpenGL32 } {
+    if e.stack.item == 0u16 || e.stack.count == 0u16 { return }
+    if e.stack.item.to_u64() >= g.reg.items.len() { return }
+    let tile = g.reg.items[e.stack.item.to_u64()].icon
+    if tile == 65535u16 { return }
+    let ti = tile.to_u64()
+    let tx = ti % 128u64
+    let ty = ti / 128u64
+    let eps = 0.02f32
+    let u0 = (tx.to_f32() * 16.0f32 + eps) / 2048.0f32
+    let v0 = (ty.to_f32() * 16.0f32 + eps) / 2048.0f32
+    let u1 = ((tx + 1u64).to_f32() * 16.0f32 - eps) / 2048.0f32
+    let v1 = ((ty + 1u64).to_f32() * 16.0f32 - eps) / 2048.0f32
+    let yr = g.yaw * 0.017453292f32
+    let rx = -std.f32.cos(yr); let rz = -std.f32.sin(yr)
+    let s = 0.18f32
+    let bob = std.f32.sin(e.age * 2.6f32) * 0.05f32 + 0.16f32
+    let cx = e.x; let cy = e.y + bob; let cz = e.z
+    OpenGL32.gl_bind_texture(GL_TEXTURE_2D, g.gfx.atlas_tex)
+    OpenGL32.gl_color4f(1.0f32, 1.0f32, 1.0f32, 1.0f32)
+    OpenGL32.gl_begin(GL_QUADS)
+    OpenGL32.gl_tex_coord2f(u0, v1); OpenGL32.gl_vertex3f(cx - rx * s, cy, cz - rz * s)
+    OpenGL32.gl_tex_coord2f(u1, v1); OpenGL32.gl_vertex3f(cx + rx * s, cy, cz + rz * s)
+    OpenGL32.gl_tex_coord2f(u1, v0); OpenGL32.gl_vertex3f(cx + rx * s, cy + s * 2.0f32, cz + rz * s)
+    OpenGL32.gl_tex_coord2f(u0, v0); OpenGL32.gl_vertex3f(cx - rx * s, cy + s * 2.0f32, cz - rz * s)
+    OpenGL32.gl_end()
+}
+
+fn render_entities(mut g: Game) needs { OpenGL32 } {
+    OpenGL32.gl_disable(GL_TEXTURE_2D)
+    OpenGL32.gl_disable(GL_ALPHA_TEST)
+    let i: u64 = 0u64
+    while i < g.mobs.len() {
+        let m = g.mobs[i]
+        let dx = m.x - g.px; let dz = m.z - g.pz
+        if dx * dx + dz * dz < 96.0f32 * 96.0f32 {
+            render_mob(mut g, m)
+        }
+        i = i + 1u64
+    }
+    OpenGL32.gl_enable(GL_TEXTURE_2D)
+    OpenGL32.gl_enable(GL_ALPHA_TEST)
+    let j: u64 = 0u64
+    while j < g.items.len() {
+        let e = g.items[j]
+        let dx = e.x - g.px; let dz = e.z - g.pz
+        if dx * dx + dz * dz < 64.0f32 * 64.0f32 {
+            render_item_ent(mut g, e)
+        }
+        j = j + 1u64
+    }
+    OpenGL32.gl_enable(GL_FOG)
+}
+
+fn render_target(mut g: Game) needs { OpenGL32 } {
+    if !g.target_hit.hit { return }
+    let x0 = g.target_hit.bx.to_f32() - 0.004f32
+    let y0 = g.target_hit.by.to_f32() - 0.004f32
+    let z0 = g.target_hit.bz.to_f32() - 0.004f32
+    let x1 = x0 + 1.008f32
+    let y1 = y0 + 1.008f32
+    let z1 = z0 + 1.008f32
+    OpenGL32.gl_disable(GL_TEXTURE_2D)
+    OpenGL32.gl_disable(GL_ALPHA_TEST)
+    OpenGL32.gl_color4f(0.0f32, 0.0f32, 0.0f32, 0.7f32)
+    OpenGL32.gl_line_width(2.0f32)
+    OpenGL32.gl_begin(GL_LINES)
+    OpenGL32.gl_vertex3f(x0, y0, z0); OpenGL32.gl_vertex3f(x1, y0, z0)
+    OpenGL32.gl_vertex3f(x1, y0, z0); OpenGL32.gl_vertex3f(x1, y0, z1)
+    OpenGL32.gl_vertex3f(x1, y0, z1); OpenGL32.gl_vertex3f(x0, y0, z1)
+    OpenGL32.gl_vertex3f(x0, y0, z1); OpenGL32.gl_vertex3f(x0, y0, z0)
+    OpenGL32.gl_vertex3f(x0, y1, z0); OpenGL32.gl_vertex3f(x1, y1, z0)
+    OpenGL32.gl_vertex3f(x1, y1, z0); OpenGL32.gl_vertex3f(x1, y1, z1)
+    OpenGL32.gl_vertex3f(x1, y1, z1); OpenGL32.gl_vertex3f(x0, y1, z1)
+    OpenGL32.gl_vertex3f(x0, y1, z1); OpenGL32.gl_vertex3f(x0, y1, z0)
+    OpenGL32.gl_vertex3f(x0, y0, z0); OpenGL32.gl_vertex3f(x0, y1, z0)
+    OpenGL32.gl_vertex3f(x1, y0, z0); OpenGL32.gl_vertex3f(x1, y1, z0)
+    OpenGL32.gl_vertex3f(x1, y0, z1); OpenGL32.gl_vertex3f(x1, y1, z1)
+    OpenGL32.gl_vertex3f(x0, y0, z1); OpenGL32.gl_vertex3f(x0, y1, z1)
+    OpenGL32.gl_end()
+    if g.mine_active && g.mine_progress > 0.0f32 {
+        let k = clamp_f32(g.mine_progress, 0.0f32, 1.0f32)
+        OpenGL32.gl_enable(GL_BLEND)
+        OpenGL32.gl_blend_func(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        OpenGL32.gl_depth_mask(0u8)
+        cube_emit(x0 + 0.004f32, y0 + 0.004f32, z0 + 0.004f32, x1 - 0.004f32, y1 - 0.004f32, z1 - 0.004f32, 0.02f32, 0.01f32, 0.0f32, 0.18f32 + 0.5f32 * k)
+        OpenGL32.gl_depth_mask(1u8)
+        OpenGL32.gl_disable(GL_BLEND)
+    }
+    OpenGL32.gl_enable(GL_TEXTURE_2D)
+    OpenGL32.gl_enable(GL_ALPHA_TEST)
+}
+
+pub fn render_world(mut g: Game) needs { OpenGL32 } {
+    let sky = sky_colors(g.time_ticks)
+    let sr = sky.0; let sg = sky.1; let sb = sky.2
+    let rd = g.set_render_dist
+    let far = if rd.to_f32() * 16.0f32 < 48.0f32 { 48.0f32 } else { rd.to_f32() * 16.0f32 }
+    if g.head_in_water {
+        sr = 0.05f32 + sr * 0.12f32
+        sg = 0.16f32 + sg * 0.18f32
+        sb = 0.38f32 + sb * 0.25f32
+    }
+    let eye_h = if g.sneak { 1.46f32 } else { 1.62f32 }
+    let ex = g.px
+    let ey = g.py + eye_h
+    let ez = g.pz
+    if g.set_bob && g.on_ground {
+        let k = clamp_f32(g.walk_dist * 1.2f32, 0.0f32, 2.5f32) * 0.045f32
+        ex = ex + std.f32.sin(g.bob_phase * 0.5f32) * k
+        ez = ez + std.f32.cos(g.bob_phase * 0.5f32) * k * 0.5f32
+    }
+    let fov = g.set_fov.to_f32() * (if g.sprint { 1.08f32 } else { 1.0f32 })
+    gfx_begin_3d(mut g.gfx, ex, ey, ez, g.yaw, g.pitch, fov, far + 48.0f32, sr, sg, sb)
+    render_celestial(mut g, ex, ey, ez, sr, sg, sb, far)
+    // chunks - opaque pass
+    let maxd = far + 20.0f32
+    let maxd2 = maxd * maxd
+    let n = g.w.chunks.len()
+    let i: u64 = 0u64
+    while i < n {
+        if g.w.chunks[i].mesh.count > 0i32 {
+            let cdx = (g.w.chunks[i].cx * 16i32 + 8i32).to_f32() - g.px
+            let cdz = (g.w.chunks[i].cz * 16i32 + 8i32).to_f32() - g.pz
+            if cdx * cdx + cdz * cdz <= maxd2 {
+                gfx_draw_mesh(mut g.gfx, g.w.chunks[i].mesh, 0u8)
+            }
+        }
+        i = i + 1u64
+    }
+    render_entities(mut g)
+    // translucent pass
+    let j: u64 = 0u64
+    while j < n {
+        if g.w.chunks[j].trans.count > 0i32 {
+            let cdx = (g.w.chunks[j].cx * 16i32 + 8i32).to_f32() - g.px
+            let cdz = (g.w.chunks[j].cz * 16i32 + 8i32).to_f32() - g.pz
+            if cdx * cdx + cdz * cdz <= maxd2 {
+                gfx_draw_mesh(mut g.gfx, g.w.chunks[j].trans, 1u8)
+            }
+        }
+        j = j + 1u64
+    }
+    render_target(mut g)
+}

@@ -1,0 +1,34 @@
+Package {
+    name: "bloodhorizon"
+    version: "0.1.0"
+    entry: "bloodhorizon.main"
+    ffi: .Some { value: Ffi {
+        symbols: [
+            "CreateWindowExA", "DestroyWindow", "ShowWindow", "GetDC", "ReleaseDC",
+            "PeekMessageA", "TranslateMessage", "DispatchMessageA", "IsWindow",
+            "GetClientRect", "GetAsyncKeyState", "GetCursorPos", "SetCursorPos",
+            "ClientToScreen", "ScreenToClient", "SetForegroundWindow", "SetFocus",
+            "ShowCursor", "GetForegroundWindow", "GetSystemMetrics", "SetWindowTextA",
+            "ChoosePixelFormat", "SetPixelFormat", "SwapBuffers",
+            "wglCreateContext", "wglMakeCurrent", "wglDeleteContext",
+            "glViewport", "glClearColor", "glClear", "glClearDepth", "glEnable", "glDisable",
+            "glBlendFunc", "glDepthFunc", "glDepthMask", "glCullFace", "glFrontFace",
+            "glGenTextures", "glDeleteTextures", "glBindTexture", "glTexImage2D",
+            "glTexParameteri", "glTexEnvi", "glMatrixMode", "glLoadIdentity", "glLoadMatrixf",
+            "glMultMatrixf", "glFrustum", "glOrtho", "glPushMatrix", "glPopMatrix",
+            "glTranslatef", "glRotatef", "glScalef",
+            "glEnableClientState", "glDisableClientState", "glVertexPointer", "glTexCoordPointer",
+            "glColorPointer", "glDrawArrays", "glDrawElements", "glFinish", "glFlush",
+            "glGetError", "glGetString", "glReadPixels", "glLineWidth", "glPointSize",
+            "glBegin", "glEnd", "glVertex2f", "glVertex3f", "glColor4f", "glColor3f",
+            "glColor4ub", "glTexCoord2f", "glAlphaFunc", "glShadeModel", "glPolygonOffset",
+            "glFogf", "glFogi", "glFogfv", "glHint", "glPixelStorei",
+            "GetTickCount64", "Sleep", "GetModuleFileNameA", "GetCurrentDirectoryA",
+            "waveOutOpen", "waveOutPrepareHeader", "waveOutWrite", "waveOutUnprepareHeader",
+            "waveOutClose", "waveOutReset", "waveOutGetNumDevs", "waveOutPause", "waveOutRestart",
+            "mciSendStringA",
+            "SetProcessDPIAware", "MessageBoxA", "ShellExecuteA",
+        ]
+        windows: Link { libs: ["user32", "gdi32", "opengl32", "winmm", "shell32"] }
+    } }
+}

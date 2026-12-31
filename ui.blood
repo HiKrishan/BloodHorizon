@@ -1,0 +1,1085 @@
+// ui.blood - menus, HUD, containers, settings and debug overlays.
+namespace bloodhorizon
+
+pub fn in_rect(g: Game, x: f32, y: f32, w: f32, h: f32) -> bool {
+    let mx = g.mouse_gx; let my = g.mouse_gy
+    mx >= x && mx < x + w && my >= y && my < y + h
+}
+
+fn ui_nine(mut g: Game, key: str, x: f32, y: f32, w: f32, h: f32) needs { OpenGL32 } {
+    if w < 12.0f32 {
+        gfx_draw_ui_part_s(g.gfx, g.reg, key, x, y, w, h, 0.0f32, 0.0f32, 200.0f32, 20.0f32)
+        return
+    }
+    gfx_draw_ui_part_s(g.gfx, g.reg, key, x, y, 4.0f32, h, 0.0f32, 0.0f32, 4.0f32, 20.0f32)
+    gfx_draw_ui_part_s(g.gfx, g.reg, key, x + 4.0f32, y, w - 8.0f32, h, 4.0f32, 0.0f32, 192.0f32, 20.0f32)
+    gfx_draw_ui_part_s(g.gfx, g.reg, key, x + w - 4.0f32, y, 4.0f32, h, 196.0f32, 0.0f32, 4.0f32, 20.0f32)
+}
+
+pub fn ui_button(mut g: Game, x: f32, y: f32, w: f32, h: f32, label: str, enabled: bool, clickable: bool) -> bool needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena } {
+    let hov = clickable && enabled && in_rect(g, x, y, w, h)
+    let key = if !enabled { "button_disabled" } else if hov { "button_highlighted" } else { "button" }
+    ui_nine(mut g, key, x, y, w, h)
+    let tc: f32 = if !enabled { 0.6f32 } else { 1.0f32 }
+    gfx_text_centered(mut g.gfx, x + w * 0.5f32, y + (h - 8.0f32) * 0.5f32, label, 1.0f32, tc, tc, tc, 1.0f32, true)
+    if hov && g.lmb_press {
+        audio_play(mut g.audio, g.reg, "ui.button.click", 0.6f32, g.now)
+        return true
+    }
+    false
+}
+
+fn ui_dirt_bg(mut g: Game) needs { OpenGL32 } {
+    let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
+    gfx_rect(g.gfx, 0.0f32, 0.0f32, gw, gh, 0.12f32, 0.09f32, 0.07f32, 1.0f32)
+    let s = 32.0f32
+    let nx = (gw / s).to_i32() + 1i32
+    let ny = (gh / s).to_i32() + 1i32
+    let dirt_tile = g.reg.atlas.lookup("block/dirt") ?? 411u16
+    let j: i32 = 0i32
+    while j < ny {
+        let i: i32 = 0i32
+        while i < nx {
+            // alternate two slightly different tints for a tiled dirt look
+            let k = if ((i + j) % 2i32) == 0i32 { 0.30f32 } else { 0.26f32 }
+            gfx_draw_atlas(g.gfx, dirt_tile, i.to_f32() * s, j.to_f32() * s, s, s, k, k * 0.92f32, k * 0.84f32, 1.0f32)
+            i = i + 1i32
+        }
+        j = j + 1i32
+    }
+    gfx_rect(g.gfx, 0.0f32, 0.0f32, gw, gh, 0.0f32, 0.0f32, 0.0f32, 0.25f32)
+}
+
+// ---------------------------------------------------------------- text fields
+
+fn typed_bytes(g: Game) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    let shift = key(g, VK_SHIFT)
+    let k: i32 = 48i32
+    while k <= 90i32 {
+        if key_tap(g, k) {
+            if k >= 65i32 {
+                if shift { out.push(k.to_u8()) } else { out.push((k + 32i32).to_u8()) }
+            } else {
+                out.push(k.to_u8())
+            }
+        }
+        k = k + 1i32
+    }
+    if key_tap(g, VK_SPACE) { out.push(32u8) }
+    if key_tap(g, 189i32) { if shift { out.push(95u8) } else { out.push(45u8) } }
+    if key_tap(g, 190i32) { out.push(46u8) }
+    if key_tap(g, VK_BACK) { out.push(8u8) }
+    if key_tap(g, VK_DELETE) { out.push(127u8) }
+    if key_tap(g, VK_TAB) { out.push(9u8) }
+    out
+}
+
+fn str_push_byte(s: str, b: u8) -> str {
+    let bb = std.bytes.Bytes.with_capacity(s.len() + 1u64)
+    bb.push_str(s)
+    bb.push_byte(b)
+    bb.to_str() ?? s.clone()
+}
+
+/// Applies this frame's typed keys to the create-world text fields.
+pub fn ui_create_input(mut g: Game) {
+    let typed = typed_bytes(g)
+    if typed.len() == 0u64 { return }
+    let s = if g.focus_field == 0 { g.text_name.clone() } else { g.text_seed.clone() }
+    let focus = g.focus_field
+    let max_len: u64 = if focus == 0 { 24u64 } else { 32u64 }
+    let i: u64 = 0u64
+    while i < typed.len() {
+        let c = typed[i]
+        if c == 8u8 {
+            if s.len() > 0u64 { s = s[0u64..s.len() - 1u64].clone() }
+        } else if c == 127u8 {
+            s = ""
+        } else if c == 9u8 {
+            focus = 1i32 - focus
+        } else if s.len() < max_len {
+            s = str_push_byte(s, c)
+        }
+        i = i + 1u64
+    }
+    g.focus_field = focus
+    if g.focus_field == 0 { g.text_name = s } else { g.text_seed = s }
+    // update max length handling for the newly focused field is naturally applied next frame
+}
+
+pub fn ui_text_field(mut g: Game, x: f32, y: f32, w: f32, hint: str, value: str, focused: bool, clickable: bool, field: i32) -> bool needs { OpenGL32 } {
+    let key = if focused { "text_field_highlighted" } else { "text_field" }
+    ui_nine(mut g, key, x, y, w, 20.0f32)
+    if value.len() == 0u64 {
+        gfx_text(mut g.gfx, x + 5.0f32, y + 6.0f32, hint, 1.0f32, 0.5f32, 0.5f32, 0.5f32, 1.0f32, false)
+    } else {
+        gfx_text(mut g.gfx, x + 5.0f32, y + 6.0f32, value, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, false)
+    }
+    if focused && ((g.now / 500u64) % 2u64) == 0u64 {
+        let cw = gfx_text_width(g.gfx, value, 1.0f32)
+        gfx_text(mut g.gfx, x + 6.0f32 + cw, y + 6.0f32, "_", 1.0f32, 0.9f32, 0.9f32, 0.9f32, 1.0f32, false)
+    }
+    let hov = clickable && in_rect(g, x, y, w, 20.0f32)
+    if hov && g.lmb_press {
+        g.focus_field = field
+        return true
+    }
+    false
+}
+
+// ---------------------------------------------------------------- title / worlds / create / loading
+
+fn splash_text(g: Game) -> str {
+    let lines = [
+        "Rebuilt in Blood!", "Now 100% Blood-powered!", "Zero Java, all blocks!", "Blood, sweat and pixels!",
+        "Minecraft, but Bloody!", "It compiles on the first try!", "Also try Minecraft!",
+        "Same game, different language!", "Diamonds are forever!", "Creepers gonna creep!",
+    ]
+    let idx = (g.frame / 240u64) % 10u64
+    let s = lines[idx]
+    s.clone()
+}
+
+pub fn ui_title(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena } {
+    let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
+    ui_dirt_bg(mut g)
+    // logo
+    let lw = 256.0f32; let lh = 64.0f32
+    let lx = ((gw - lw) * 0.5f32).to_i32().to_f32()
+    let ly: f32 = if gh < 260.0f32 { 12.0f32 } else { 24.0f32 }
+    gfx_draw_ui_part_s(g.gfx, g.reg, "title/minecraft", lx, ly, lw, lh, 0.0f32, 0.0f32, 1024.0f32, 256.0f32)
+    gfx_draw_ui_part_s(g.gfx, g.reg, "title/edition", lx + lw - 128.0f32 - 4.0f32, ly + lh - 12.0f32, 128.0f32, 16.0f32, 0.0f32, 0.0f32, 512.0f32, 64.0f32)
+    // splash
+    OpenGL32.gl_push_matrix()
+    OpenGL32.gl_translatef(lx + lw - 34.0f32, ly + 40.0f32, 0.0f32)
+    OpenGL32.gl_rotatef(-18.0f32, 0.0f32, 0.0f32, 1.0f32)
+    let sp = splash_text(g)
+    let sw = gfx_text_width(g.gfx, sp, 1.0f32)
+    gfx_text(mut g.gfx, -sw * 0.5f32, 0.0f32, sp, 1.0f32, 1.0f32, 1.0f32, 0.2f32, 1.0f32, true)
+    OpenGL32.gl_pop_matrix()
+    let clickable = g.screen == SCR_NONE
+    let bw = 200.0f32; let bx = ((gw - bw) * 0.5f32).to_i32().to_f32()
+    let by = ly + lh + 26.0f32
+    if ui_button(mut g, bx, by, bw, 20.0f32, "Singleplayer", true, clickable) {
+        let wl = worlds_list(g.root)
+        g.world_list = wl.0
+        g.world_names = wl.1
+        g.scroll_worlds = 0i32
+        g.mode = MODE_WORLDS
+        audio_play(mut g.audio, g.reg, "ui.button.click", 0.6f32, g.now)
+    }
+    by = by + 26.0f32
+    if ui_button(mut g, bx, by, bw, 20.0f32, "Options...", true, clickable) {
+        g.prev_screen = SCR_NONE
+        g.screen = SCR_SETTINGS
+        g.drag_slider = 0i32
+    }
+    by = by + 26.0f32
+    if ui_button(mut g, bx, by, bw, 20.0f32, "Quit Game", true, clickable) {
+        g.auto_quit = true
+    }
+    // footer (hidden behind the options overlay)
+    let hh = g.gfx.gui_h.to_f32()
+    if g.screen != SCR_SETTINGS {
+        gfx_text(mut g.gfx, 4.0f32, hh - 12.0f32, "BloodHorizon 0.1  |  Minecraft Java 26.3 rebuilt in Blood", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+        gfx_text_right(mut g.gfx, gw - 4.0f32, hh - 12.0f32, "Local vanilla assets | personal use", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+        // help line
+        gfx_text_centered(mut g.gfx, gw * 0.5f32, hh - 26.0f32, "Rebuilt from scratch in the Blood programming language - no Java, no third-party libraries", 1.0f32, 0.8f32, 0.8f32, 0.85f32, 1.0f32, true)
+    }
+}
+
+pub fn ui_worlds(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.sys.Env, std.mem.Arena } {
+    let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
+    ui_dirt_bg(mut g)
+    let clickable = g.screen == SCR_NONE
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, 16.0f32, "Select World", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+    let n = g.world_list.len().to_i32()
+    if n == 0i32 {
+        gfx_text_centered(mut g.gfx, gw * 0.5f32, 80.0f32, "No saved worlds yet. Create one!", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, true)
+        gfx_text_centered(mut g.gfx, gw * 0.5f32, 96.0f32, "Tip: you can also import a Minecraft: Java Edition save", 1.0f32, 0.7f32, 0.7f32, 0.75f32, 1.0f32, true)
+    }
+    if g.scroll_worlds < 0i32 { g.scroll_worlds = 0i32 }
+    if g.scroll_worlds >= n && n > 0i32 { g.scroll_worlds = n - 1i32 }
+    // list rows
+    let rows = 5i32
+    let first = if g.scroll_worlds >= rows { g.scroll_worlds - rows + 1i32 } else { 0i32 }
+    let lx = ((gw - 220.0f32) * 0.5f32).to_i32().to_f32()
+    let row: i32 = 0i32
+    while row < rows && first + row < n {
+        let idx = first + row
+        let ry = 40.0f32 + row.to_f32() * 24.0f32
+        let sel = idx == g.scroll_worlds
+        let hov = clickable && in_rect(g, lx, ry, 220.0f32, 20.0f32)
+        let key = if sel || hov { "button_highlighted" } else { "button" }
+        ui_nine(mut g, key, lx, ry, 220.0f32, 20.0f32)
+        gfx_text(mut g.gfx, lx + 6.0f32, ry + 6.0f32, g.world_names[idx.to_u64()], 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+        gfx_text_right(mut g.gfx, lx + 214.0f32, ry + 6.0f32, g.world_list[idx.to_u64()], 1.0f32, 0.7f32, 0.7f32, 0.75f32, 1.0f32, true)
+        if hov && g.lmb_press {
+            g.scroll_worlds = idx
+            audio_play(mut g.audio, g.reg, "ui.button.click", 0.5f32, g.now)
+        }
+        row = row + 1i32
+    }
+    let by0 = 176.0f32
+    let has_sel = n > 0i32
+    if ui_button(mut g, lx, by0, 220.0f32, 20.0f32, "Play Selected World", has_sel, clickable) {
+        let folder = g.world_list[g.scroll_worlds.to_u64()].clone()
+        if load_world(mut g, folder) { begin_loading(mut g) } else { game_msg(mut g, "Failed to load world") }
+    }
+    if ui_button(mut g, lx, by0 + 24.0f32, 108.0f32, 20.0f32, "Create New World", true, clickable) {
+        g.text_name = "New World"
+        g.text_seed = ""
+        g.focus_field = 0i32
+        g.mode = MODE_CREATE
+    }
+    if ui_button(mut g, lx + 112.0f32, by0 + 24.0f32, 108.0f32, 20.0f32, "Import MC Save", true, clickable) {
+        let found = mc_find_saves()
+        g.mc_dirs = found.0
+        g.mc_labels = found.1
+        g.scroll_mc = 0i32
+        g.mode = MODE_MC
+    }
+    if ui_button(mut g, lx + 60.0f32, by0 + 48.0f32, 100.0f32, 20.0f32, "Cancel", true, clickable) {
+        g.mode = MODE_TITLE
+    }
+}
+
+/// Picker for Minecraft: Java Edition saves found on this PC (scanned when the picker opens).
+pub fn ui_mc_import(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena } {
+    let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
+    ui_dirt_bg(mut g)
+    let clickable = g.screen == SCR_NONE
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, 12.0f32, "Import Minecraft Save", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, 24.0f32, "Minecraft: Java Edition saves found on this PC", 1.0f32, 0.7f32, 0.7f32, 0.75f32, 1.0f32, true)
+    let n = g.mc_dirs.len().to_i32()
+    let lx = ((gw - 220.0f32) * 0.5f32).to_i32().to_f32()
+    if n == 0i32 {
+        gfx_text_centered(mut g.gfx, gw * 0.5f32, 92.0f32, "No Minecraft saves found.", 1.0f32, 0.9f32, 0.85f32, 0.85f32, 1.0f32, true)
+        gfx_text_centered(mut g.gfx, gw * 0.5f32, 108.0f32, "Looked in .minecraft/saves, Prism/MultiMC and Crit Launcher instances", 1.0f32, 0.65f32, 0.65f32, 0.7f32, 1.0f32, true)
+    }
+    if g.scroll_mc < 0i32 { g.scroll_mc = 0i32 }
+    if g.scroll_mc >= n && n > 0i32 { g.scroll_mc = n - 1i32 }
+    let rows = 5i32
+    let first = if g.scroll_mc >= rows { g.scroll_mc - rows + 1i32 } else { 0i32 }
+    let row: i32 = 0i32
+    while row < rows && first + row < n {
+        let idx = first + row
+        let ry = 40.0f32 + row.to_f32() * 24.0f32
+        let sel = idx == g.scroll_mc
+        let hov = clickable && in_rect(g, lx, ry, 220.0f32, 20.0f32)
+        let key = if sel || hov { "button_highlighted" } else { "button" }
+        ui_nine(mut g, key, lx, ry, 220.0f32, 20.0f32)
+        gfx_text(mut g.gfx, lx + 6.0f32, ry + 6.0f32, g.mc_labels[idx.to_u64()], 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+        gfx_text_right(mut g.gfx, lx + 214.0f32, ry + 6.0f32, "Java save", 1.0f32, 0.7f32, 0.7f32, 0.75f32, 1.0f32, true)
+        if hov && g.lmb_press {
+            g.scroll_mc = idx
+            audio_play(mut g.audio, g.reg, "ui.button.click", 0.5f32, g.now)
+        }
+        row = row + 1i32
+    }
+    let by0 = 176.0f32
+    let has_sel = n > 0i32
+    if ui_button(mut g, lx, by0, 220.0f32, 20.0f32, "Import Selected Save", has_sel, clickable) {
+        let dir = g.mc_dirs[g.scroll_mc.to_u64()].clone()
+        if mc_import_begin(mut g, dir) {
+            begin_loading(mut g)
+        }
+    }
+    if ui_button(mut g, lx + 60.0f32, by0 + 26.0f32, 100.0f32, 20.0f32, "Cancel", true, clickable) {
+        g.mode = MODE_WORLDS
+    }
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, gh - 22.0f32, "Imports terrain, player, inventory, seed, time and spawn. Overworld only.", 1.0f32, 0.65f32, 0.65f32, 0.7f32, 1.0f32, true)
+}
+
+pub fn ui_create(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena, Kernel32 } {
+    let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
+    ui_dirt_bg(mut g)
+    let clickable = g.screen == SCR_NONE
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, 16.0f32, "Create New World", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+    let fw = 220.0f32
+    let fx = ((gw - fw) * 0.5f32).to_i32().to_f32()
+    gfx_text(mut g.gfx, fx, 48.0f32, "World Name", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, true)
+    let _ = ui_text_field(mut g, fx, 60.0f32, fw, "New World", g.text_name.clone(), g.focus_field == 0i32, clickable, 0i32)
+    gfx_text(mut g.gfx, fx, 88.0f32, "World Seed", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, true)
+    let _ = ui_text_field(mut g, fx, 100.0f32, fw, "Leave blank for a random seed", g.text_seed.clone(), g.focus_field == 1i32, clickable, 1i32)
+    gfx_text(mut g.gfx, fx, 124.0f32, "Seed accepts numbers or any text (hashed like vanilla string seeds).", 1.0f32, 0.7f32, 0.7f32, 0.75f32, 1.0f32, true)
+    gfx_text(mut g.gfx, fx, 136.0f32, "Survival mode. World format: BloodHorizon native (MC saves can be imported).", 1.0f32, 0.7f32, 0.7f32, 0.75f32, 1.0f32, true)
+    let by = 164.0f32
+    if ui_button(mut g, fx, by, 108.0f32, 20.0f32, "Create New World", true, clickable) {
+        let disp = g.text_name.trim().clone()
+        if disp.len() == 0u64 { disp = "New World" }
+        let seed_str = g.text_seed.trim().clone()
+        if seed_str.len() == 0u64 {
+            let r = now_ms().wrapping_mul(6364136223846793005u64).wrapping_add(g.rng.s);
+            let v = (r >> 11u64) % 1000000000u64
+            seed_str = "${v + 1u64}"
+        }
+        if create_world(mut g, disp, seed_str) {
+            begin_loading(mut g)
+        } else {
+            game_msg(mut g, "Could not create world folder")
+        }
+    }
+    if ui_button(mut g, fx + 112.0f32, by, 108.0f32, 20.0f32, "Cancel", true, clickable) {
+        g.mode = MODE_WORLDS
+    }
+}
+
+pub fn ui_loading(mut g: Game, dt: f32) needs { OpenGL32 } {
+    let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
+    ui_dirt_bg(mut g)
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, gh * 0.5f32 - 36.0f32, "Loading world", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, gh * 0.5f32 - 22.0f32, g.world_disp.clone(), 1.0f32, 0.8f32, 0.8f32, 0.85f32, 1.0f32, true)
+    let bw = 120.0f32
+    let bx = ((gw - bw) * 0.5f32).to_i32().to_f32()
+    let by = gh * 0.5f32
+    gfx_rect(g.gfx, bx, by, bw, 6.0f32, 0.1f32, 0.1f32, 0.1f32, 1.0f32)
+    let frac = if g.load_total > 0i32 { clamp_f32(g.load_done.to_f32() / g.load_total.to_f32(), 0.0f32, 1.0f32) } else { 0.0f32 }
+    gfx_rect(g.gfx, bx + 1.0f32, by + 1.0f32, (bw - 2.0f32) * frac, 4.0f32, 0.3f32, 0.85f32, 0.3f32, 1.0f32)
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, by + 12.0f32, "${(frac * 100.0f32).to_i32()}%  (${g.load_done}/${g.load_total} chunks)", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, true)
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, gh - 40.0f32, "Generating terrain, caves, trees, ores and lighting...", 1.0f32, 0.7f32, 0.7f32, 0.75f32, 1.0f32, true)
+    if g.fade > 0.0f32 { gfx_rect(g.gfx, 0.0f32, 0.0f32, gw, gh, 0.0f32, 0.0f32, 0.0f32, clamp_f32(g.fade, 0.0f32, 1.0f32)) }
+}
+
+// ---------------------------------------------------------------- settings
+
+fn ui_slider(mut g: Game, x: f32, y: f32, w: f32, label: str, value: i32, lo: i32, hi: i32, sid: i32, clickable: bool) -> (i32, bool) needs { OpenGL32 } {
+    let h = 20.0f32
+    let hov = clickable && in_rect(g, x, y, w, h)
+    let key = if hov || g.drag_slider == sid { "button_highlighted" } else { "button" }
+    ui_nine(mut g, key, x, y, w, h)
+    let span = (hi - lo).to_f32()
+    let frac = clamp_f32(((value - lo).to_f32()) / span, 0.0f32, 1.0f32)
+    gfx_rect(g.gfx, x + 2.0f32, y + 2.0f32, (w - 4.0f32) * frac, h - 4.0f32, 0.3f32, 0.62f32, 0.32f32, 0.55f32)
+    gfx_text_centered(mut g.gfx, x + w * 0.5f32, y + 6.0f32, label, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+    let changed = false
+    if clickable && hov && g.lmb_press { g.drag_slider = sid }
+    if g.drag_slider == sid {
+        if g.lmb {
+            let f = clamp_f32((g.mouse_gx - (x + 2.0f32)) / (w - 4.0f32), 0.0f32, 1.0f32)
+            let nv = lo + (f * span + 0.5f32).to_i32()
+            let c = clamp_i32(nv, lo, hi)
+            if c != value { changed = true; return (c, changed) }
+        } else {
+            g.drag_slider = 0i32
+        }
+    }
+    (value, changed)
+}
+
+pub fn ui_settings(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena } {
+    let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
+    gfx_rect(g.gfx, 0.0f32, 0.0f32, gw, gh, 0.0f32, 0.0f32, 0.0f32, 0.62f32)
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, 12.0f32, "Options", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+    let colw = 150.0f32
+    let lx = 8.0f32
+    let rx = gw - 8.0f32 - colw
+    let (v, _c) = ui_slider(mut g, lx, 34.0f32, colw, "Render Distance: ${g.set_render_dist}", g.set_render_dist, 2i32, 16i32, 1i32, true)
+    if v != g.set_render_dist { g.set_render_dist = v }
+    let (v2, _c2) = ui_slider(mut g, lx, 58.0f32, colw, "FOV: ${g.set_fov}", g.set_fov, 50i32, 110i32, 2i32, true)
+    if v2 != g.set_fov { g.set_fov = v2 }
+    let (v3, _c3) = ui_slider(mut g, lx, 82.0f32, colw, "Sensitivity: ${g.set_sens}%", g.set_sens, 20i32, 200i32, 3i32, true)
+    if v3 != g.set_sens { g.set_sens = v3 }
+    let gs_label = if g.set_gui_scale == 0i32 { "GUI Scale: Auto (${g.auto_gui})" } else { "GUI Scale: ${g.set_gui_scale}" }
+    let (v4, _c4) = ui_slider(mut g, lx, 106.0f32, colw, gs_label, g.set_gui_scale, 0i32, 4i32, 4i32, true)
+    if v4 != g.set_gui_scale { g.set_gui_scale = v4; apply_gui_scale(mut g) }
+    let bob_lbl = if g.set_bob { "View Bobbing: ON" } else { "View Bobbing: OFF" }
+    if ui_button(mut g, lx, 130.0f32, colw, 20.0f32, bob_lbl, true, true) { g.set_bob = !g.set_bob }
+    let (m1, _m) = ui_slider(mut g, rx, 34.0f32, colw, "Master Volume: ${g.set_master}", g.set_master, 0i32, 100i32, 5i32, true)
+    if m1 != g.set_master {
+        g.set_master = m1
+        audio_set_volumes(mut g.audio, g.set_master.to_u8(), g.set_music.to_u8(), g.set_sfx.to_u8(), g.now)
+    }
+    let (m2, _m2) = ui_slider(mut g, rx, 58.0f32, colw, "Music Volume: ${g.set_music}", g.set_music, 0i32, 100i32, 6i32, true)
+    if m2 != g.set_music {
+        g.set_music = m2
+        audio_set_volumes(mut g.audio, g.set_master.to_u8(), g.set_music.to_u8(), g.set_sfx.to_u8(), g.now)
+    }
+    let (m3, _m3) = ui_slider(mut g, rx, 82.0f32, colw, "Sound Volume: ${g.set_sfx}", g.set_sfx, 0i32, 100i32, 7i32, true)
+    if m3 != g.set_sfx {
+        g.set_sfx = m3
+        audio_set_volumes(mut g.audio, g.set_master.to_u8(), g.set_music.to_u8(), g.set_sfx.to_u8(), g.now)
+    }
+    gfx_text(mut g.gfx, rx, 112.0f32, "Controls:", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+    gfx_text(mut g.gfx, rx, 124.0f32, "WASD move | Space jump", 1.0f32, 0.8f32, 0.8f32, 0.85f32, 1.0f32, true)
+    gfx_text(mut g.gfx, rx, 136.0f32, "Shift sneak | Ctrl sprint", 1.0f32, 0.8f32, 0.8f32, 0.85f32, 1.0f32, true)
+    gfx_text(mut g.gfx, rx, 148.0f32, "LMB mine | RMB use", 1.0f32, 0.8f32, 0.8f32, 0.85f32, 1.0f32, true)
+    gfx_text(mut g.gfx, rx, 160.0f32, "E inventory | 1-9 hotbar", 1.0f32, 0.8f32, 0.8f32, 0.85f32, 1.0f32, true)
+    gfx_text(mut g.gfx, rx, 172.0f32, "F2 shot | F3 debug | H help", 1.0f32, 0.8f32, 0.8f32, 0.85f32, 1.0f32, true)
+    if ui_button(mut g, (gw - 160.0f32) * 0.5f32, gh - 32.0f32, 160.0f32, 20.0f32, "Done", true, true) {
+        g.drag_slider = 0i32
+        g.screen = g.prev_screen
+        let _ = settings_save(g)
+    }
+}
+
+// ---------------------------------------------------------------- pause / death
+
+pub fn ui_pause(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena } {
+    let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
+    gfx_rect(g.gfx, 0.0f32, 0.0f32, gw, gh, 0.0f32, 0.0f32, 0.0f32, 0.55f32)
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, 30.0f32, "Game Menu", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+    let bw = 200.0f32; let bx = ((gw - bw) * 0.5f32).to_i32().to_f32()
+    let by = 62.0f32
+    if ui_button(mut g, bx, by, bw, 20.0f32, "Back to Game", true, true) {
+        g.screen = SCR_NONE
+    }
+    by = by + 26.0f32
+    if ui_button(mut g, bx, by, bw, 20.0f32, "Options...", true, true) {
+        g.prev_screen = SCR_PAUSE
+        g.screen = SCR_SETTINGS
+        g.drag_slider = 0i32
+    }
+    by = by + 26.0f32
+    if ui_button(mut g, bx, by, bw, 20.0f32, "Save and Quit to Title", true, true) {
+        let _ = save_world(g)
+        g.screen = SCR_NONE
+        g.mode = MODE_TITLE
+        g.has_world = false
+        g.mouse_locked = false
+    }
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, gh - 24.0f32, "World: ${g.world_disp}  |  Seed: ${g.w.seed}", 1.0f32, 0.75f32, 0.75f32, 0.8f32, 1.0f32, true)
+}
+
+pub fn ui_death(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena } {
+    let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
+    gfx_rect(g.gfx, 0.0f32, 0.0f32, gw, gh, 0.45f32, 0.02f32, 0.02f32, 0.62f32)
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, gh * 0.5f32 - 70.0f32, "You Died!", 2.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, gh * 0.5f32 - 44.0f32, "Player ${g.death_cause}", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, gh * 0.5f32 - 32.0f32, "Score: ${g.xp_level * 100 + (g.xp.to_i32())}  |  Day ${(g.time_ticks / 24000.0).to_i32() + 1}", 1.0f32, 0.8f32, 0.8f32, 0.85f32, 1.0f32, true)
+    let bw = 200.0f32; let bx = ((gw - bw) * 0.5f32).to_i32().to_f32()
+    if ui_button(mut g, bx, gh * 0.5f32, bw, 20.0f32, "Respawn", true, true) {
+        player_respawn(mut g)
+    }
+    if ui_button(mut g, bx, gh * 0.5f32 + 26.0f32, bw, 20.0f32, "Title Screen", true, true) {
+        let _ = save_world(g)
+        g.screen = SCR_NONE
+        g.mode = MODE_TITLE
+        g.has_world = false
+        g.mouse_locked = false
+    }
+}
+
+// ---------------------------------------------------------------- HUD
+
+fn draw_heart_row(mut g: Game, x0: f32, y: f32, value: f32, kind: i32) needs { OpenGL32 } {
+    // kind 0 = health hearts, 1 = armor
+    let i: i32 = 0i32
+    while i < 10i32 {
+        let x = x0 + i.to_f32() * 8.0f32
+        let v = value - i.to_f32() * 2.0f32
+        if kind == 0 {
+            gfx_draw_ui(g.gfx, g.reg, "hud/heart/container", x, y)
+            if v >= 2.0f32 { gfx_draw_ui(g.gfx, g.reg, "hud/heart/full", x, y) }
+            else if v >= 1.0f32 { gfx_draw_ui(g.gfx, g.reg, "hud/heart/half", x, y) }
+        } else {
+            gfx_draw_ui(g.gfx, g.reg, "hud/armor_empty", x, y)
+            if v >= 2.0f32 { gfx_draw_ui(g.gfx, g.reg, "hud/armor_full", x, y) }
+            else if v >= 1.0f32 { gfx_draw_ui(g.gfx, g.reg, "hud/armor_half", x, y) }
+        }
+        i = i + 1i32
+    }
+}
+
+fn draw_food_row(mut g: Game, xr: f32, y: f32, value: f32) needs { OpenGL32 } {
+    let i: i32 = 0i32
+    while i < 10i32 {
+        let x = xr - 9.0f32 - i.to_f32() * 8.0f32
+        let v = value - i.to_f32() * 2.0f32
+        gfx_draw_ui(g.gfx, g.reg, "hud/food_empty", x, y)
+        if v >= 2.0f32 { gfx_draw_ui(g.gfx, g.reg, "hud/food_full", x, y) }
+        else if v >= 1.0f32 { gfx_draw_ui(g.gfx, g.reg, "hud/food_half", x, y) }
+        i = i + 1i32
+    }
+}
+
+pub fn biome_name(b: u8) -> str {
+    if b == B_OCEAN { return "Ocean" }
+    if b == B_BEACH { return "Beach" }
+    if b == B_PLAINS { return "Plains" }
+    if b == B_FOREST { return "Forest" }
+    if b == B_TAIGA { return "Taiga" }
+    if b == B_SNOWY { return "Snowy Plains" }
+    if b == B_DESERT { return "Desert" }
+    if b == B_SAVANNA { return "Savanna" }
+    if b == B_JUNGLE { return "Jungle" }
+    if b == B_MOUNTAINS { return "Mountains" }
+    if b == B_SWAMP { return "Swamp" }
+    if b == B_DEEP_OCEAN { return "Deep Ocean" }
+    "Plains"
+}
+
+pub fn ui_hud(mut g: Game) needs { OpenGL32 } {
+    let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
+    let cx = (gw * 0.5f32).to_i32().to_f32()
+    // underwater tint
+    if g.head_in_water {
+        gfx_rect(g.gfx, 0.0f32, 0.0f32, gw, gh, 0.08f32, 0.22f32, 0.55f32, 0.28f32)
+    }
+    // crosshair
+    let ch = "hud/crosshair"
+    let cw = 15.0f32
+    gfx_draw_ui(g.gfx, g.reg, ch, cx - 8.0f32, (gh * 0.5f32).to_i32().to_f32() - 8.0f32)
+    let _ = cw
+    // hotbar
+    let hb_x = cx - 91.0f32
+    let hb_y = gh - 22.0f32
+    gfx_draw_ui(g.gfx, g.reg, "hud/hotbar", hb_x, hb_y)
+    let sel = g.inv.sel
+    gfx_draw_ui(g.gfx, g.reg, "hud/hotbar_selection", hb_x - 1.0f32 + sel.to_f32() * 20.0f32, hb_y - 1.0f32)
+    let i: i32 = 0i32
+    while i < 9i32 {
+        let s = g.inv.slots[i.to_u64()]
+        if s.count > 0u16 && s.item != 0u16 {
+            let sx = hb_x + 3.0f32 + i.to_f32() * 20.0f32
+            let sy = hb_y + 3.0f32
+            gfx_draw_item(g.gfx, g.reg, s.item, sx, sy, 16.0f32)
+            if s.count > 1u16 {
+                gfx_text_right(mut g.gfx, sx + 17.0f32, sy + 9.0f32, "${s.count}", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+            }
+            let md = g.reg.items[s.item.to_u64()].max_damage
+            if md > 0u16 && s.dmg > 0u16 {
+                let frac = clamp_f32(1.0f32 - s.dmg.to_f32() / md.to_f32(), 0.0f32, 1.0f32)
+                gfx_rect(g.gfx, sx + 2.0f32, sy + 13.0f32, 13.0f32, 2.0f32, 0.0f32, 0.0f32, 0.0f32, 0.9f32)
+                gfx_rect(g.gfx, sx + 2.0f32, sy + 13.0f32, 13.0f32 * frac, 1.0f32, 1.0f32 - frac, frac, 0.05f32, 1.0f32)
+            }
+        }
+        i = i + 1i32
+    }
+    // held item in first-person corner
+    let held = g.inv.slots[sel.to_u64()]
+    if held.count > 0u16 && held.item != 0u16 {
+        let bob_x = std.f32.sin(g.bob_phase) * 3.0f32
+        let bob_y = std.f32.abs(std.f32.cos(g.bob_phase)) * 2.5f32
+        let swing = if g.swing_t > 0.0f32 { std.f32.sin((0.28f32 - g.swing_t) / 0.28f32 * 3.14159f32) * 10.0f32 } else { 0.0f32 }
+        gfx_draw_item(g.gfx, g.reg, held.item, gw - 56.0f32 + bob_x - swing, gh - 62.0f32 + bob_y + swing, 34.0f32)
+    }
+    // status bars
+    let hearts_y = gh - 39.0f32
+    let armor = armor_total(g.inv, g.reg)
+    if armor > 0i32 {
+        draw_heart_row(mut g, cx - 91.0f32, hearts_y - 10.0f32, armor.to_f32(), 1i32)
+    }
+    draw_heart_row(mut g, cx - 91.0f32, hearts_y, g.health, 0i32)
+    draw_food_row(mut g, cx + 91.0f32, hearts_y, g.food)
+    // experience bar
+    let xb_y = gh - 29.0f32
+    gfx_draw_ui(g.gfx, g.reg, "hud/exp_bg", cx - 91.0f32, xb_y)
+    let need = (g.xp_level + 1i32).to_f32() * 8.0f32
+    let xf = clamp_f32(g.xp / need, 0.0f32, 1.0f32)
+    if xf > 0.0f32 {
+        gfx_draw_ui_part_s(g.gfx, g.reg, "hud/exp_fg", cx - 91.0f32, xb_y, 182.0f32 * xf, 5.0f32, 0.0f32, 0.0f32, 182.0f32 * xf, 5.0f32)
+    }
+    if g.xp_level > 0i32 {
+        gfx_text_centered(mut g.gfx, cx, xb_y - 8.0f32, "${g.xp_level}", 1.0f32, 0.55f32, 1.0f32, 0.25f32, 1.0f32, true)
+    }
+    // breathing bubbles when underwater
+    if g.head_in_water || g.air < 15.0f32 {
+        let n = (g.air / 15.0f32 * 10.0f32).ceil().to_i32()
+        let b: i32 = 0i32
+        while b < n && b < 10i32 {
+            gfx_rect(g.gfx, cx + 91.0f32 - 9.0f32 - b.to_f32() * 8.0f32 + 1.0f32, hearts_y - 19.0f32 + 1.0f32, 7.0f32, 7.0f32, 0.35f32, 0.65f32, 1.0f32, 0.85f32)
+            b = b + 1i32
+        }
+    }
+    // item name popup
+    if g.item_name_time > 0.0f32 && g.item_name.len() > 0u64 {
+        let a = clamp_f32(g.item_name_time / 0.6f32, 0.0f32, 1.0f32)
+        gfx_text_centered(mut g.gfx, cx, gh - 59.0f32, g.item_name.clone(), 1.0f32, 1.0f32, 1.0f32, 1.0f32, a, true)
+    }
+    // eating progress
+    if g.eating {
+        let k = clamp_f32(g.eat_t / 1.6f32, 0.0f32, 1.0f32)
+        gfx_rect(g.gfx, cx - 40.0f32, gh - 70.0f32, 80.0f32, 4.0f32, 0.0f32, 0.0f32, 0.0f32, 0.7f32)
+        gfx_rect(g.gfx, cx - 39.0f32, gh - 69.0f32, 78.0f32 * k, 2.0f32, 0.9f32, 0.55f32, 0.2f32, 1.0f32)
+    }
+    // message toast
+    if g.msg_time > 0.0f32 && g.msg_text.len() > 0u64 {
+        let a = clamp_f32(g.msg_time, 0.0f32, 1.0f32)
+        let mw = gfx_text_width(g.gfx, g.msg_text, 1.0f32)
+        gfx_rect(g.gfx, 4.0f32, gh - 78.0f32, mw + 6.0f32, 11.0f32, 0.0f32, 0.0f32, 0.0f32, 0.5f32 * a)
+        gfx_text(mut g.gfx, 7.0f32, gh - 76.0f32, g.msg_text.clone(), 1.0f32, 1.0f32, 1.0f32, 1.0f32, a, true)
+    }
+    // hurt flash
+    if g.hurt_flash > 0.0f32 {
+        gfx_rect(g.gfx, 0.0f32, 0.0f32, gw, gh, 0.85f32, 0.05f32, 0.05f32, clamp_f32(g.hurt_flash * 0.9f32, 0.0f32, 0.45f32))
+    }
+    // help card for new players (first ~75 seconds) or while H is held
+    if (g.frame < 4500u64 && g.screen == SCR_NONE) || g.show_help {
+        let lines = [
+            "WASD move | Space jump/swim | Shift sneak | Ctrl sprint",
+            "LMB hold: mine/hit | RMB: place, use, eat",
+            "E inventory & 2x2 crafting | right-click table/furnace",
+            "1-9 hotbar | Esc menu | F2 shot | F3 debug | H help",
+        ]
+        let wmax: f32 = 0.0f32
+        let wi: i32 = 0i32
+        while wi < 4i32 {
+            let lw = gfx_text_width(g.gfx, lines[wi.to_u64()], 1.0f32)
+            if lw > wmax { wmax = lw }
+            wi = wi + 1i32
+        }
+        let bw: f32 = wmax + 10.0f32
+        let bx = gw - 4.0f32 - bw
+        let by = 4.0f32
+        gfx_rect(g.gfx, bx, by, bw, 4.0f32 * 10.0f32 + 6.0f32, 0.0f32, 0.0f32, 0.0f32, 0.45f32)
+        let li: i32 = 0i32
+        while li < 4i32 {
+            gfx_text(mut g.gfx, bx + 4.0f32, by + 4.0f32 + li.to_f32() * 10.0f32, lines[li.to_u64()], 1.0f32, 0.9f32, 0.9f32, 0.92f32, 1.0f32, false)
+            li = li + 1i32
+        }
+    }
+    // fade overlay
+    if g.fade > 0.0f32 {
+        gfx_rect(g.gfx, 0.0f32, 0.0f32, gw, gh, 0.0f32, 0.0f32, 0.0f32, clamp_f32(g.fade, 0.0f32, 1.0f32))
+    }
+}
+
+pub fn ui_debug(mut g: Game) needs { OpenGL32 } {
+    let bx = floor_i32(g.px); let by = floor_i32(g.py); let bz = floor_i32(g.pz)
+    let cx = floor_div(bx, 16i32); let cz = floor_div(bz, 16i32)
+    let lx = bx - cx * 16i32; let lz = bz - cz * 16i32
+    let yaw = g.yaw
+    let facing = "south (+Z)"
+    if yaw >= 45.0f32 && yaw < 135.0f32 { facing = "west (-X)" }
+    else if yaw >= 135.0f32 && yaw < 225.0f32 { facing = "north (-Z)" }
+    else if yaw >= 225.0f32 && yaw < 315.0f32 { facing = "east (+X)" }
+    let top = world_top_y(g.w, bx, bz)
+    let bio = biome_name(biome_for(g.w.seed, bx, bz, top))
+    let light = world_get_light(g.w, bx, by + 1i32, bz)
+    let day = (g.time_ticks / 24000.0).to_i32() + 1i32
+    let tod = (g.time_ticks % 24000.0).to_i32()
+    let hh = ((tod / 1000i32 + 6i32) % 24i32)
+    let mm = ((tod % 1000i32) * 60i32 / 1000i32)
+    let tgt = "-"
+    if g.target_hit.hit {
+        let tid = world_get_block(g.w, g.target_hit.bx, g.target_hit.by, g.target_hit.bz)
+        tgt = g.reg.blocks[tid.to_u64()].name
+    }
+    let lines = [
+        "BloodHorizon 0.1  |  Minecraft Java 26.3 rebuilt in Blood",
+        "${fmt_f32_1(g.fps)} fps  |  frame ${g.frame}  |  dt ${fmt_f32_1(g.dt * 1000.0f32)} ms",
+        "XYZ: ${fmt_f32_2(g.px)} / ${fmt_f32_2(g.py)} / ${fmt_f32_2(g.pz)}",
+        "Block: ${bx} ${by} ${bz}   Chunk: ${cx} ${cz} [${lx} ${lz}]",
+        "Facing: ${facing}  (yaw ${fmt_f32_1(g.yaw)} / pitch ${fmt_f32_1(g.pitch)})",
+        "Biome: ${bio}   Light: ${light}  (day light ${fmt_f32_2(g.day_light)})",
+        "Time: Day ${day}, ${hh}:${if mm < 10i32 { "0" } else { "" }}${mm}  (${tod} ticks)   Seed: ${g.w.seed}",
+        "Entities: ${g.mobs.len()} mobs, ${g.items.len()} dropped items, ${g.w.chunks.len()} chunks in memory",
+        "Targeted: ${tgt} @ ${g.target_hit.bx} ${g.target_hit.by} ${g.target_hit.bz}   Mining: ${if g.mine_active { "${(g.mine_progress * 100.0f32).to_i32()}%" } else { "-" }}",
+        "World: ${g.world_disp} [${g.world_name}]   Render distance: ${g.set_render_dist}   GUI scale: ${g.gfx.gui_scale}",
+    ]
+    let i: u64 = 0u64
+    let n = lines.len()
+    while i < n {
+        let ln = lines[i]
+        let w = gfx_text_width(g.gfx, ln, 1.0f32)
+        gfx_rect(g.gfx, 2.0f32, 3.0f32 + i.to_f32() * 10.0f32, w + 4.0f32, 10.0f32, 0.0f32, 0.0f32, 0.0f32, 0.45f32)
+        gfx_text(mut g.gfx, 4.0f32, 4.0f32 + i.to_f32() * 10.0f32, ln, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, false)
+        i = i + 1u64
+    }
+}
+
+// ---------------------------------------------------------------- container shared helpers
+
+fn slot_hover(g: Game, sx: f32, sy: f32) -> bool {
+    let mx = g.mouse_gx; let my = g.mouse_gy
+    mx >= sx && mx < sx + 16.0f32 && my >= sy && my < sy + 16.0f32
+}
+
+fn draw_slot_stack(mut g: Game, sx: f32, sy: f32, s: Stack, hov: bool) needs { OpenGL32 } {
+    if hov { gfx_rect(g.gfx, sx, sy, 16.0f32, 16.0f32, 1.0f32, 1.0f32, 1.0f32, 0.35f32) }
+    if s.count == 0u16 || s.item == 0u16 { return }
+    gfx_draw_item(g.gfx, g.reg, s.item, sx, sy, 16.0f32)
+    if s.count > 1u16 {
+        gfx_text_right(mut g.gfx, sx + 17.0f32, sy + 9.0f32, "${s.count}", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+    }
+    let md = g.reg.items[s.item.to_u64()].max_damage
+    if md > 0u16 && s.dmg > 0u16 {
+        let frac = clamp_f32(1.0f32 - s.dmg.to_f32() / md.to_f32(), 0.0f32, 1.0f32)
+        gfx_rect(g.gfx, sx + 2.0f32, sy + 13.0f32, 13.0f32, 2.0f32, 0.0f32, 0.0f32, 0.0f32, 0.9f32)
+        gfx_rect(g.gfx, sx + 2.0f32, sy + 13.0f32, 13.0f32 * frac, 1.0f32, 1.0f32 - frac, frac, 0.05f32, 1.0f32)
+    }
+}
+
+fn furnace_get(g: Game, sid: i32) -> Stack {
+    if g.open_furnace < 0i64 { return stack_empty() }
+    let fi = g.open_furnace.to_u64()
+    if fi >= g.furnaces.len() { return stack_empty() }
+    if sid == VSLOT_FURNACE_IN { return g.furnaces[fi].input }
+    if sid == VSLOT_FURNACE_FUEL { return g.furnaces[fi].fuel }
+    if sid == VSLOT_FURNACE_OUT { return g.furnaces[fi].output }
+    stack_empty()
+}
+
+fn furnace_put(mut g: Game, sid: i32, s: Stack) {
+    if g.open_furnace < 0i64 { return }
+    let fi = g.open_furnace.to_u64()
+    if fi >= g.furnaces.len() { return }
+    if sid == VSLOT_FURNACE_IN { g.furnaces[fi].input = s }
+    else if sid == VSLOT_FURNACE_FUEL { g.furnaces[fi].fuel = s }
+    else if sid == VSLOT_FURNACE_OUT { g.furnaces[fi].output = s }
+}
+
+fn vslot_get(g: Game, sid: i32) -> Stack {
+    if sid >= 0i32 && sid < INV_SLOTS { return g.inv.slots[sid.to_u64()] }
+    furnace_get(g, sid)
+}
+
+fn vslot_put(mut g: Game, sid: i32, s: Stack) {
+    if sid >= 0i32 && sid < INV_SLOTS { g.inv.slots[sid.to_u64()] = s }
+    else { furnace_put(mut g, sid, s) }
+}
+
+fn max_stack_of(g: Game, item: u16) -> u16 {
+    if item == 0u16 { return 64u16 }
+    let ms = g.reg.items[item.to_u64()].max_stack
+    if ms == 0u8 { 64u16 } else { ms.to_u16() }
+}
+
+fn vslot_click(mut g: Game, sid: i32) {
+    let cur = g.inv.slots[SLOT_CURSOR.to_u64()]
+    let s = vslot_get(g, sid)
+    if cur.count == 0u16 {
+        if s.count > 0u16 {
+            vslot_put(mut g, sid, stack_empty())
+            g.inv.slots[SLOT_CURSOR.to_u64()] = s
+        }
+    } else if s.count == 0u16 {
+        if sid >= SLOT_ARMOR && sid < SLOT_ARMOR + 4i32 {
+            let want = (sid - SLOT_ARMOR + 1i32).to_u8()
+            if g.reg.items[cur.item.to_u64()].armor_slot != want { return }
+        }
+        vslot_put(mut g, sid, cur)
+        g.inv.slots[SLOT_CURSOR.to_u64()] = stack_empty()
+    } else if s.item == cur.item && s.dmg == cur.dmg {
+        let ms = max_stack_of(g, s.item)
+        if s.count < ms {
+            let space = ms - s.count
+            let mv = if cur.count < space { cur.count } else { space }
+            vslot_put(mut g, sid, Stack { item: s.item, count: s.count + mv, dmg: s.dmg })
+            let left = cur.count - mv
+            if left == 0u16 { g.inv.slots[SLOT_CURSOR.to_u64()] = stack_empty() }
+            else { g.inv.slots[SLOT_CURSOR.to_u64()].count = left }
+        }
+    } else {
+        vslot_put(mut g, sid, cur)
+        g.inv.slots[SLOT_CURSOR.to_u64()] = s
+    }
+}
+
+fn inv_insert_region(mut inv: Inv, reg: Registry, s0: Stack, lo: i32, hi: i32) -> Stack {
+    let s = s0
+    if s.count == 0u16 || s.item == 0u16 { return s }
+    let ms = max_stack_of_reg(reg, s.item)
+    let i = lo
+    while i < hi && s.count > 0u16 {
+        let cur = inv.slots[i.to_u64()]
+        if cur.item == s.item && cur.dmg == s.dmg && cur.count < ms {
+            let space = ms - cur.count
+            let mv = if s.count < space { s.count } else { space }
+            inv.slots[i.to_u64()].count = cur.count + mv
+            s.count = s.count - mv
+        }
+        i = i + 1i32
+    }
+    let j = lo
+    while j < hi && s.count > 0u16 {
+        if inv.slots[j.to_u64()].count == 0u16 {
+            let mv = if s.count < ms { s.count } else { ms }
+            inv.slots[j.to_u64()] = Stack { item: s.item, count: mv, dmg: s.dmg }
+            s.count = s.count - mv
+        }
+        j = j + 1i32
+    }
+    s
+}
+
+fn max_stack_of_reg(reg: Registry, item: u16) -> u16 {
+    if item == 0u16 { return 64u16 }
+    let ms = reg.items[item.to_u64()].max_stack
+    if ms == 0u8 { 64u16 } else { ms.to_u16() }
+}
+
+fn furnace_insert(mut g: Game, sid: i32, s0: Stack) -> Stack {
+    let s = s0
+    if s.count == 0u16 { return s }
+    let cur = furnace_get(g, sid)
+    let ms = max_stack_of(g, s.item)
+    if cur.count == 0u16 {
+        let mv = if s.count < ms { s.count } else { ms }
+        furnace_put(mut g, sid, Stack { item: s.item, count: mv, dmg: s.dmg })
+        s.count = s.count - mv
+    } else if cur.item == s.item && cur.dmg == s.dmg && cur.count < ms {
+        let space = ms - cur.count
+        let mv = if s.count < space { s.count } else { space }
+        furnace_put(mut g, sid, Stack { item: s.item, count: cur.count + mv, dmg: s.dmg })
+        s.count = s.count - mv
+    }
+    s
+}
+
+fn inv_quick_move(mut g: Game, sid: i32) {
+    let s = vslot_get(g, sid)
+    if s.count == 0u16 { return }
+    if g.screen == SCR_FURNACE {
+        if sid >= 0i32 && sid < 36i32 {
+            if furnace_smelt(g.reg, s.item) >= 0i64 {
+                s = furnace_insert(mut g, VSLOT_FURNACE_IN, s)
+            }
+            if s.count > 0u16 && fuel_ticks(g.reg, s.item) > 0u32 {
+                s = furnace_insert(mut g, VSLOT_FURNACE_FUEL, s)
+            }
+            if s.count > 0u16 {
+                let lo = if sid < 9i32 { 9i32 } else { 0i32 }
+                let hi = if sid < 9i32 { 36i32 } else { 9i32 }
+                s = inv_insert_region(mut g.inv, g.reg, s, lo, hi)
+            }
+            vslot_put(mut g, sid, s)
+            return
+        }
+        // from furnace slots into player inventory
+        vslot_put(mut g, sid, stack_empty())
+        s = inv_insert_region(mut g.inv, g.reg, s, 9i32, 36i32)
+        s = inv_insert_region(mut g.inv, g.reg, s, 0i32, 9i32)
+        return
+    }
+    // inventory / crafting table screens
+    if sid == SLOT_RESULT { return }
+    if sid >= 0i32 && sid < 9i32 {
+        vslot_put(mut g, sid, stack_empty())
+        s = inv_insert_region(mut g.inv, g.reg, s, 9i32, 36i32)
+        if s.count > 0u16 { vslot_put(mut g, sid, s) }
+    } else if sid >= 9i32 && sid < 36i32 {
+        vslot_put(mut g, sid, stack_empty())
+        s = inv_insert_region(mut g.inv, g.reg, s, 0i32, 9i32)
+        if s.count > 0u16 { vslot_put(mut g, sid, s) }
+    } else if sid >= 36i32 && sid < 40i32 {
+        vslot_put(mut g, sid, stack_empty())
+        s = inv_insert_region(mut g.inv, g.reg, s, 9i32, 36i32)
+        s = inv_insert_region(mut g.inv, g.reg, s, 0i32, 9i32)
+    }
+}
+
+fn slot_view(mut g: Game, sid: i32, sx: f32, sy: f32, mut clicked: bool) -> bool needs { OpenGL32 } {
+    let hov = slot_hover(g, sx, sy)
+    draw_slot_stack(mut g, sx, sy, vslot_get(g, sid), hov)
+    if hov && g.lmb_press {
+        clicked = true
+        if key(g, VK_SHIFT) { inv_quick_move(mut g, sid) } else { vslot_click(mut g, sid) }
+    }
+    clicked
+}
+
+fn draw_cursor_stack(mut g: Game) needs { OpenGL32 } {
+    let cur = g.inv.slots[SLOT_CURSOR.to_u64()]
+    if cur.count == 0u16 || cur.item == 0u16 { return }
+    let x = g.mouse_gx - 8.0f32; let y = g.mouse_gy - 8.0f32
+    gfx_draw_item(g.gfx, g.reg, cur.item, x, y, 16.0f32)
+    if cur.count > 1u16 {
+        gfx_text_right(mut g.gfx, x + 17.0f32, y + 9.0f32, "${cur.count}", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+    }
+}
+
+/// Drops the cursor stack (or puts it back in the inventory) when clicked outside the GUI.
+fn container_outside_click(mut g: Game, clicked: bool) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if clicked || !g.lmb_press { return }
+    let cur = g.inv.slots[SLOT_CURSOR.to_u64()]
+    if cur.count == 0u16 { return }
+    // clicking outside with an item: drop one into the world in front of the player
+    g.inv.slots[SLOT_CURSOR.to_u64()] = stack_empty()
+    let rem = inv_add(mut g.inv, g.reg, cur)
+    if rem.count > 0u16 {
+        let d = view_dir(g.yaw, g.pitch)
+        drop_item(mut g, g.px + d.0 * 0.6f32, g.py + 1.3f32, g.pz + d.2 * 0.6f32, rem, d.0 * 3.5f32, d.1 * 3.5f32 + 1.5f32, d.2 * 3.5f32)
+    }
+}
+
+/// Draws the common player inventory block (armor, main 3x9, hotbar) and handles clicks.
+fn container_player_slots(mut g: Game, x0: f32, y0: f32, armor: bool, mut clicked: bool) -> bool needs { OpenGL32 } {
+    let i: i32 = 0i32
+    if armor {
+        while i < 4i32 {
+            clicked = slot_view(mut g, SLOT_ARMOR + i, x0 + 8.0f32, y0 + 8.0f32 + i.to_f32() * 18.0f32, mut clicked)
+            i = i + 1i32
+        }
+    }
+    i = 0i32
+    while i < 27i32 {
+        let col = i % 9i32; let row = i / 9i32
+        clicked = slot_view(mut g, 9i32 + i, x0 + 8.0f32 + col.to_f32() * 18.0f32, y0 + 84.0f32 + row.to_f32() * 18.0f32, mut clicked)
+        i = i + 1i32
+    }
+    i = 0i32
+    while i < 9i32 {
+        clicked = slot_view(mut g, i, x0 + 8.0f32 + i.to_f32() * 18.0f32, y0 + 142.0f32, mut clicked)
+        i = i + 1i32
+    }
+    clicked
+}
+
+fn container_origin(g: Game) -> (f32, f32) {
+    let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
+    (((gw - 176.0f32) * 0.5f32).to_i32().to_f32(), ((gh - 166.0f32) * 0.5f32).to_i32().to_f32())
+}
+
+fn container_backdrop(mut g: Game) needs { OpenGL32 } {
+    let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
+    gfx_rect(g.gfx, 0.0f32, 0.0f32, gw, gh, 0.0f32, 0.0f32, 0.0f32, 0.55f32)
+}
+
+pub fn ui_inventory(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena } {
+    container_backdrop(mut g)
+    let o = container_origin(g)
+    let x0 = o.0; let y0 = o.1
+    gfx_draw_ui_part(g.gfx, g.reg, "container/inventory", x0, y0, 0.0f32, 0.0f32, 176.0f32, 166.0f32)
+    gfx_text(mut g.gfx, x0 + 97.0f32, y0 + 6.0f32, "Crafting", 1.0f32, 0.26f32, 0.26f32, 0.26f32, 1.0f32, false)
+    let clicked = false
+    // 2x2 crafting grid
+    let c: i32 = 0i32
+    while c < 4i32 {
+        let col = c % 2i32; let row = c / 2i32
+        let sid = SLOT_CRAFT + row * 3i32 + col
+        clicked = slot_view(mut g, sid, x0 + 98.0f32 + col.to_f32() * 18.0f32, y0 + 18.0f32 + row.to_f32() * 18.0f32, mut clicked)
+        c = c + 1i32
+    }
+    // result
+    let res = craft_match(g.inv, g.reg, 2i32)
+    let rsx = x0 + 154.0f32; let rsy = y0 + 28.0f32
+    let rhov = slot_hover(g, rsx, rsy)
+    draw_slot_stack(mut g, rsx, rsy, res, rhov)
+    if rhov && g.lmb_press && res.item != 0u16 {
+        clicked = true
+        let r = craft_consume(mut g.inv, g.reg, 2i32)
+        g.inv.slots[SLOT_CURSOR.to_u64()] = r
+    }
+    clicked = container_player_slots(mut g, x0, y0, true, mut clicked)
+    draw_cursor_stack(mut g)
+    container_outside_click(mut g, clicked)
+    gfx_text(mut g.gfx, x0 + 6.0f32, y0 + 170.0f32, "E / Esc to close | Shift-click moves stacks | click outside to drop", 1.0f32, 0.85f32, 0.85f32, 0.88f32, 1.0f32, true)
+}
+
+pub fn ui_table(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena } {
+    container_backdrop(mut g)
+    let o = container_origin(g)
+    let x0 = o.0; let y0 = o.1
+    gfx_draw_ui_part(g.gfx, g.reg, "container/crafting_table", x0, y0, 0.0f32, 0.0f32, 176.0f32, 166.0f32)
+    gfx_text(mut g.gfx, x0 + 28.0f32, y0 + 6.0f32, "Crafting", 1.0f32, 0.26f32, 0.26f32, 0.26f32, 1.0f32, false)
+    let clicked = false
+    let c: i32 = 0i32
+    while c < 9i32 {
+        let col = c % 3i32; let row = c / 3i32
+        clicked = slot_view(mut g, SLOT_CRAFT + c, x0 + 30.0f32 + col.to_f32() * 18.0f32, y0 + 17.0f32 + row.to_f32() * 18.0f32, mut clicked)
+        c = c + 1i32
+    }
+    let res = craft_match(g.inv, g.reg, 3i32)
+    let rsx = x0 + 124.0f32; let rsy = y0 + 35.0f32
+    let rhov = slot_hover(g, rsx, rsy)
+    draw_slot_stack(mut g, rsx, rsy, res, rhov)
+    if rhov && g.lmb_press && res.item != 0u16 {
+        clicked = true
+        let r = craft_consume(mut g.inv, g.reg, 3i32)
+        g.inv.slots[SLOT_CURSOR.to_u64()] = r
+    }
+    clicked = container_player_slots(mut g, x0, y0, false, mut clicked)
+    draw_cursor_stack(mut g)
+    container_outside_click(mut g, clicked)
+}
+
+pub fn ui_furnace(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena } {
+    container_backdrop(mut g)
+    let o = container_origin(g)
+    let x0 = o.0; let y0 = o.1
+    gfx_draw_ui_part(g.gfx, g.reg, "container/furnace", x0, y0, 0.0f32, 0.0f32, 176.0f32, 166.0f32)
+    gfx_text(mut g.gfx, x0 + 60.0f32, y0 + 6.0f32, "Furnace", 1.0f32, 0.26f32, 0.26f32, 0.26f32, 1.0f32, false)
+    let clicked = false
+    clicked = slot_view(mut g, VSLOT_FURNACE_IN, x0 + 56.0f32, y0 + 17.0f32, mut clicked)
+    clicked = slot_view(mut g, VSLOT_FURNACE_FUEL, x0 + 56.0f32, y0 + 53.0f32, mut clicked)
+    // output slot (take-only)
+    let out_s = furnace_get(g, VSLOT_FURNACE_OUT)
+    let osx = x0 + 116.0f32; let osy = y0 + 35.0f32
+    let ohov = slot_hover(g, osx, osy)
+    draw_slot_stack(mut g, osx, osy, out_s, ohov)
+    if ohov && g.lmb_press && out_s.count > 0u16 {
+        clicked = true
+        let cur = g.inv.slots[SLOT_CURSOR.to_u64()]
+        let ms = max_stack_of(g, out_s.item)
+        if key(g, VK_SHIFT) {
+            let rem = inv_insert_region(mut g.inv, g.reg, out_s, 9i32, 36i32)
+            let rem2 = inv_insert_region(mut g.inv, g.reg, rem, 0i32, 9i32)
+            furnace_put(mut g, VSLOT_FURNACE_OUT, rem2)
+        } else if cur.count == 0u16 {
+            furnace_put(mut g, VSLOT_FURNACE_OUT, stack_empty())
+            g.inv.slots[SLOT_CURSOR.to_u64()] = out_s
+        } else if cur.item == out_s.item && cur.dmg == out_s.dmg && cur.count < ms {
+            let space = ms - cur.count
+            let mv = if out_s.count < space { out_s.count } else { space }
+            g.inv.slots[SLOT_CURSOR.to_u64()].count = cur.count + mv
+            if out_s.count > mv { furnace_put(mut g, VSLOT_FURNACE_OUT, Stack { item: out_s.item, count: out_s.count - mv, dmg: out_s.dmg }) }
+            else { furnace_put(mut g, VSLOT_FURNACE_OUT, stack_empty()) }
+        }
+    }
+    // progress indicators (flame + arrow) drawn over the texture
+    if g.open_furnace >= 0i64 {
+        let fi = g.open_furnace.to_u64()
+        if fi < g.furnaces.len() {
+            let burn = g.furnaces[fi].burn
+            let burn_max = g.furnaces[fi].burn_max
+            if burn > 0.0f32 && burn_max > 0.0f32 {
+                let k = clamp_f32(burn / burn_max, 0.0f32, 1.0f32)
+                let h = 13.0f32 * k
+                gfx_rect(g.gfx, x0 + 57.0f32, y0 + 37.0f32 + (13.0f32 - h), 13.0f32, h, 1.0f32, 0.62f32, 0.12f32, 0.95f32)
+            }
+            let ct: f32 = 200.0f32
+            if g.furnaces[fi].input.count > 0u16 {
+                let ri = furnace_smelt(g.reg, g.furnaces[fi].input.item)
+                if ri >= 0i64 {
+                    let t = g.reg.recipes[ri.to_u64()].time
+                    if t > 0u16 { ct = t.to_f32() }
+                }
+            }
+            let ck = clamp_f32(g.furnaces[fi].cook / ct, 0.0f32, 1.0f32)
+            if ck > 0.0f32 {
+                gfx_rect(g.gfx, x0 + 79.0f32, y0 + 35.0f32, 24.0f32 * ck, 16.0f32, 0.92f32, 0.92f32, 0.92f32, 0.55f32)
+            }
+        }
+    }
+    clicked = container_player_slots(mut g, x0, y0, false, mut clicked)
+    draw_cursor_stack(mut g)
+    container_outside_click(mut g, clicked)
+}
+
+/// Returns cursor and crafting-grid items to the inventory and closes the container screen.
+pub fn ui_close_container(mut g: Game) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    let cur = g.inv.slots[SLOT_CURSOR.to_u64()]
+    if cur.count > 0u16 && cur.item != 0u16 {
+        let rem = inv_add(mut g.inv, g.reg, cur)
+        if rem.count > 0u16 { drop_item(mut g, g.px, g.py + 1.2f32, g.pz, rem, 0.0f32, 1.0f32, 0.0f32) }
+        g.inv.slots[SLOT_CURSOR.to_u64()] = stack_empty()
+    }
+    let c: i32 = 0i32
+    while c < 9i32 {
+        let s = g.inv.slots[(SLOT_CRAFT + c).to_u64()]
+        if s.count > 0u16 && s.item != 0u16 {
+            let rem = inv_add(mut g.inv, g.reg, s)
+            if rem.count > 0u16 { drop_item(mut g, g.px, g.py + 1.2f32, g.pz, rem, 0.0f32, 1.0f32, 0.0f32) }
+            g.inv.slots[(SLOT_CRAFT + c).to_u64()] = stack_empty()
+        }
+        c = c + 1i32
+    }
+    g.open_furnace = -1i64
+    g.screen = SCR_NONE
+}
+
+// ---------------------------------------------------------------- screenshot toast
+
+pub fn ui_toast(mut g: Game) needs { OpenGL32 } {
+    if g.msg_time > 0.0f32 && g.screen != SCR_NONE && g.msg_text.len() > 0u64 {
+        // messages normally render in the HUD; show them on menus too
+        let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
+        let a = clamp_f32(g.msg_time, 0.0f32, 1.0f32)
+        let mw = gfx_text_width(g.gfx, g.msg_text, 1.0f32)
+        gfx_rect(g.gfx, (gw - mw) * 0.5f32 - 3.0f32, gh - 48.0f32, mw + 6.0f32, 11.0f32, 0.0f32, 0.0f32, 0.0f32, 0.5f32 * a)
+        gfx_text_centered(mut g.gfx, gw * 0.5f32, gh - 46.0f32, g.msg_text.clone(), 1.0f32, 1.0f32, 1.0f32, 1.0f32, a, true)
+    }
+}

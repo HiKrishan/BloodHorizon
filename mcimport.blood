@@ -1,0 +1,765 @@
+// mcimport.blood - import a Minecraft: Java Edition save (level.dat + region/*.mca) into BloodHorizon.
+//
+// Vanilla save layout read by this importer:
+//   level.dat (gzip NBT)                               -> world name, time, spawn, player
+//   data/minecraft/world_gen_settings.dat (gzip NBT)   -> world seed
+//   dimensions/minecraft/overworld/region/r.X.Z.mca    -> chunk block states (fallback: region/)
+// Fully generated chunks ("minecraft:full") are rewritten into a compact side file
+// saves/<world>/mcchunks.bin (4-byte magic "BMC1" + records of cx, cz, 98304 u16 block ids)
+// which world.blood consults when generating chunks.
+namespace bloodhorizon
+
+// ---------------------------------------------------------------- NBT (tags 1..12)
+
+pub enum Nbt {
+    End,
+    Byte(i8),
+    Short(i16),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    Bytes(Vec<u8>),
+    Text(str),
+    List(Vec<Nbt>),
+    Compound(Vec<NbtEntry>),
+    Ints(Vec<i32>),
+    Longs(Vec<i64>),
+}
+
+pub struct NbtEntry {
+    pub key: str,
+    pub val: Nbt,
+}
+
+fn nbt_rd_u8(b: [u8], p: u64) -> (u8, u64) {
+    if p < b.len() { (b[p], p + 1u64) } else { (0u8, p) }
+}
+
+fn nbt_rd_u16(b: [u8], p: u64) -> (u16, u64) {
+    let (a, p1) = nbt_rd_u8(b, p)
+    let (c, p2) = nbt_rd_u8(b, p1)
+    ((a.to_u16() << 8u16) | c.to_u16(), p2)
+}
+
+fn nbt_rd_i32(b: [u8], p: u64) -> (i32, u64) {
+    let (a, p1) = nbt_rd_u16(b, p)
+    let (c, p2) = nbt_rd_u16(b, p1)
+    let v = (a.to_u32() << 16u32) | c.to_u32()
+    (v.to_i32(), p2)
+}
+
+fn nbt_rd_i64(b: [u8], p: u64) -> (i64, u64) {
+    let (a, p1) = nbt_rd_i32(b, p)
+    let (c, p2) = nbt_rd_i32(b, p1)
+    let hi = a.to_u32().to_u64()
+    let lo = c.to_u32().to_u64()
+    (((hi << 32u64) | lo).to_i64(), p2)
+}
+
+fn nbt_payload(b: [u8], tag: u8, p0: u64) -> (Nbt, u64) {
+    if tag == 1u8 {
+        let (v, q) = nbt_rd_u8(b, p0)
+        return (Nbt.Byte(v.to_i8()), q)
+    }
+    if tag == 2u8 {
+        let (v, q) = nbt_rd_u16(b, p0)
+        return (Nbt.Short(v.to_i16()), q)
+    }
+    if tag == 3u8 {
+        let (v, q) = nbt_rd_i32(b, p0)
+        return (Nbt.Int(v), q)
+    }
+    if tag == 4u8 {
+        let (v, q) = nbt_rd_i64(b, p0)
+        return (Nbt.Long(v), q)
+    }
+    if tag == 5u8 {
+        let (v, q) = nbt_rd_i32(b, p0)
+        return (Nbt.Float(std.f32.from_bits(v.to_u32())), q)
+    }
+    if tag == 6u8 {
+        let (v, q) = nbt_rd_i64(b, p0)
+        return (Nbt.Double(std.f64.from_bits(v.to_u64())), q)
+    }
+    if tag == 7u8 {
+        let (n, q1) = nbt_rd_i32(b, p0)
+        let a = Vec.new<u8>()
+        if n > 0i32 {
+            let e = q1 + n.to_u64()
+            if e <= b.len() {
+                a = b[q1..e].to_vec()
+                return (Nbt.Bytes(a), e)
+            }
+        }
+        return (Nbt.Bytes(a), q1)
+    }
+    if tag == 8u8 {
+        let (n, q1) = nbt_rd_u16(b, p0)
+        let e = q1 + n.to_u64()
+        if e <= b.len() {
+            let s = std.text.from_utf8_lossy(b[q1..e])
+            return (Nbt.Text(s), e)
+        }
+        return (Nbt.Text("".clone()), q1)
+    }
+    if tag == 9u8 {
+        let (et, q1) = nbt_rd_u8(b, p0)
+        let (n, q2) = nbt_rd_i32(b, q1)
+        let items = Vec.new<Nbt>()
+        let pp = q2
+        if n > 0i32 && n <= 1048576i32 {
+            let i: i32 = 0i32
+            while i < n {
+                let (v, q3) = nbt_payload(b, et, pp)
+                if q3 <= pp { break }
+                items.push(v)
+                pp = q3
+                i = i + 1i32
+            }
+        }
+        return (Nbt.List(items), pp)
+    }
+    if tag == 10u8 {
+        let ents = Vec.new<NbtEntry>()
+        let pp = p0
+        let done = false
+        while !done {
+            let (t, q1) = nbt_rd_u8(b, pp)
+            if t == 0u8 {
+                pp = q1
+                done = true
+            } else if q1 <= pp || q1 >= b.len() {
+                done = true
+            } else {
+                let (nt, q2) = nbt_rd_u16(b, q1)
+                let e = q2 + nt.to_u64()
+                if e > b.len() {
+                    done = true
+                } else {
+                    let key = std.text.from_utf8_lossy(b[q2..e])
+                    let (val, q3) = nbt_payload(b, t, e)
+                    if q3 <= pp {
+                        done = true
+                    } else {
+                        ents.push(NbtEntry { key, val })
+                        pp = q3
+                    }
+                }
+            }
+        }
+        return (Nbt.Compound(ents), pp)
+    }
+    if tag == 11u8 {
+        let (n, q1) = nbt_rd_i32(b, p0)
+        let items = Vec.new<i32>()
+        let pp = q1
+        if n > 0i32 && n <= 1048576i32 {
+            let i: i32 = 0i32
+            while i < n && pp + 4u64 <= b.len() {
+                let (v, q2) = nbt_rd_i32(b, pp)
+                items.push(v)
+                pp = q2
+                i = i + 1i32
+            }
+        }
+        return (Nbt.Ints(items), pp)
+    }
+    if tag == 12u8 {
+        let (n, q1) = nbt_rd_i32(b, p0)
+        let items = Vec.new<i64>()
+        let pp = q1
+        if n > 0i32 && n <= 1048576i32 {
+            let i: i32 = 0i32
+            while i < n && pp + 8u64 <= b.len() {
+                let (v, q2) = nbt_rd_i64(b, pp)
+                items.push(v)
+                pp = q2
+                i = i + 1i32
+            }
+        }
+        return (Nbt.Longs(items), pp)
+    }
+    (Nbt.End, p0)
+}
+
+/// Parses a root compound (tag 10) at the start of `b`.
+fn nbt_root(b: [u8]) -> Nbt {
+    if b.len() < 3u64 { return Nbt.End }
+    let (t, p1) = nbt_rd_u8(b, 0u64)
+    if t != 10u8 { return Nbt.End }
+    let (nt, p2) = nbt_rd_u16(b, p1)
+    let e = p2 + nt.to_u64()
+    if e > b.len() { return Nbt.End }
+    let (v, _q) = nbt_payload(b, 10u8, e)
+    v
+}
+
+fn nbt_get(c: Nbt, key: str) -> Option<Nbt> {
+    if c is .Compound(entries) {
+        let i: u64 = 0u64
+        while i < entries.len() {
+            if entries[i].key == key { return Option.Some(entries[i].val.clone()) }
+            i = i + 1u64
+        }
+    }
+    Option.None
+}
+
+fn nbt_text(c: Nbt, key: str) -> str {
+    let o = nbt_get(c, key)
+    if o is .Some(x) {
+        if x is .Text(s) { return s.clone() }
+    }
+    "".clone()
+}
+
+fn nbt_i64(c: Nbt, key: str, def: i64) -> i64 {
+    let o = nbt_get(c, key)
+    if o is .Some(x) {
+        if x is .Byte(v) { return v.to_i64() }
+        if x is .Short(v) { return v.to_i64() }
+        if x is .Int(v) { return v.to_i64() }
+        if x is .Long(v) { return v.clone() }
+        if x is .Float(v) { return v.to_i64() }
+        if x is .Double(v) { return v.to_i64() }
+    }
+    def
+}
+
+fn nbt_i32(c: Nbt, key: str, def: i32) -> i32 {
+    nbt_i64(c, key, def.to_i64()).to_i32()
+}
+
+fn nbt_f32(c: Nbt, key: str, def: f32) -> f32 {
+    let o = nbt_get(c, key)
+    if o is .Some(x) {
+        if x is .Float(v) { return v.clone() }
+        if x is .Double(v) { return v.to_f32() }
+        if x is .Int(v) { return v.to_f32() }
+        if x is .Long(v) { return v.to_f32() }
+    }
+    def
+}
+
+fn nbt_f64_at(v: Nbt, i: u64, def: f64) -> f64 {
+    if v is .List(items) {
+        if i < items.len() {
+            let el = items[i]
+            if el is .Double(x) { return x.clone() }
+            if el is .Float(x) { return x.to_f64() }
+            if el is .Int(x) { return x.to_f64() }
+            if el is .Long(x) { return x.to_f64() }
+        }
+    }
+    // 1.21.5+ stores block positions as int arrays ([I; 3])
+    if v is .Ints(items) {
+        if i < items.len() { return items[i].to_f64() }
+    }
+    if v is .Longs(items) {
+        if i < items.len() { return items[i].to_f64() }
+    }
+    def
+}
+
+// ---------------------------------------------------------------- block / item name mapping
+
+/// Strips a namespace prefix ("minecraft:stone" -> "stone").
+fn mc_strip_ns(name: str) -> str {
+    let b: [u8] = name
+    let i: u64 = 0u64
+    let start: u64 = 0u64
+    while i < b.len() {
+        if b[i] == 58u8 { start = i + 1u64 }
+        i = i + 1u64
+    }
+    if start == 0u64 { name.clone() } else { name[start..name.len()].clone() }
+}
+
+fn mc_block_id(name: str, reg: Registry) -> u16 {
+    let short = mc_strip_ns(name)
+    if short.len() == 0u64 { return 0u16 }
+    if reg.block_ids.lookup(short) is .Some(v) { return v }
+    // fallbacks for names the registry does not know (remapped or newer blocks)
+    if short.contains("leaves") { return reg.block_ids.lookup("oak_leaves") ?? 0u16 }
+    if short.contains("planks") { return reg.block_ids.lookup("oak_planks") ?? 0u16 }
+    if short.contains("log") || short.contains("wood") { return reg.block_ids.lookup("oak_log") ?? 0u16 }
+    if short.contains("water") { return reg.block_ids.lookup("water") ?? 0u16 }
+    if short.contains("lava") { return reg.block_ids.lookup("lava") ?? 0u16 }
+    if short.contains("glass") { return reg.block_ids.lookup("glass") ?? 0u16 }
+    if short.contains("air") || short.contains("cave_") || short.contains("light") { return 0u16 }
+    reg.block_ids.lookup("stone") ?? 0u16
+}
+
+fn mc_item_id(name: str, reg: Registry) -> u16 {
+    let short = mc_strip_ns(name)
+    if short.len() == 0u64 { return 0u16 }
+    if reg.item_ids.lookup(short) is .Some(v) { return v }
+    0u16
+}
+
+// ---------------------------------------------------------------- chunk section decoding
+
+fn nbt_palette_ids(pv: Nbt, reg: Registry) -> Vec<u16> {
+    let ids = Vec.new<u16>()
+    if pv is .List(items) {
+        let i: u64 = 0u64
+        while i < items.len() {
+            let entry = items[i].clone()
+            let mutname = nbt_text(entry, "Name")
+            if mutname.len() == 0u64 { mutname = nbt_text(entry, "id") }
+            if mutname.len() == 0u64 { mutname = nbt_text(entry, "name") }
+            ids.push(mc_block_id(mutname, reg))
+            i = i + 1u64
+        }
+    }
+    ids
+}
+
+/// Decodes one 16x16x16 section into `blocks` (index = yo*256 + lz*16 + lx, yo = y + 64).
+fn nbt_apply_section(sec: Nbt, reg: Registry, mut blocks: Vec<u16>) {
+    let sy = nbt_i32(sec, "Y", 999i32)
+    if sy < -4i32 || sy > 19i32 { return }
+    let mutpal: Vec<u16> = Vec.new<u16>()
+    let mutdata: Vec<i64> = Vec.new<i64>()
+    // modern (1.18+) layout: block_states { palette: [...], data: [long] }
+    let bs_opt = nbt_get(sec, "block_states")
+    if bs_opt is .Some(xb) {
+        let bs = xb.clone()
+        let pal_opt = nbt_get(bs, "palette")
+        if pal_opt is .Some(xp) { mutpal = nbt_palette_ids(xp.clone(), reg) }
+        let dat_opt = nbt_get(bs, "data")
+        if dat_opt is .Some(xd) {
+            if xd is .Longs(l) { mutdata = l.clone() }
+        }
+    }
+    if mutpal.len() == 0u64 {
+        // legacy (pre-1.18) layout: Palette + BlockStates
+        let pal_opt = nbt_get(sec, "Palette")
+        if pal_opt is .Some(xp) { mutpal = nbt_palette_ids(xp.clone(), reg) }
+        let dat_opt = nbt_get(sec, "BlockStates")
+        if dat_opt is .Some(xd) {
+            if xd is .Longs(l) { mutdata = l.clone() }
+        }
+    }
+    let np = mutpal.len()
+    if np == 0u64 { return }
+    let ybase = (sy + 4i32) * 16i32
+    if np == 1u64 || mutdata.len() == 0u64 {
+        let id = mutpal[0]
+        let k: u64 = 0u64
+        while k < 4096u64 {
+            let ly = (k >> 8u64).to_i32()
+            let rem = k & 255u64
+            let bi = ((ybase + ly).to_u64() * 256u64) + rem
+            blocks[bi] = id
+            k = k + 1u64
+        }
+        return
+    }
+    let mutbits: u64 = 4u64
+    while (1u64 << mutbits) < np { mutbits = mutbits + 1u64 }
+    let bits = mutbits
+    let epl = 64u64 / bits
+    let padded_longs = (4096u64 + epl - 1u64) / epl
+    let compact_longs = (4096u64 * bits + 63u64) / 64u64
+    // 26.x writes padded (non-crossing) longs; 1.16..1.21 wrote compact bit streams.
+    // When both counts coincide (4 divides 64) the two layouts are identical.
+    let compact = mutdata.len() == compact_longs && compact_longs != padded_longs
+    let mask = (1u64 << bits) - 1u64
+    let ndata = mutdata.len()
+    let k: u64 = 0u64
+    while k < 4096u64 {
+        let mutpi: u64 = 0u64
+        if compact {
+            let bp = k * bits
+            let li = bp >> 6u64
+            let off = bp & 63u64
+            if li < ndata {
+                mutpi = (mutdata[li].to_u64() >> off) & mask
+                if off + bits > 64u64 && li + 1u64 < ndata {
+                    mutpi = (mutpi | (mutdata[li + 1u64].to_u64() << (64u64 - off))) & mask
+                }
+            }
+        } else {
+            let li = k / epl
+            let off = (k % epl) * bits
+            if li < ndata {
+                mutpi = (mutdata[li].to_u64() >> off) & mask
+            }
+        }
+        let pid = if mutpi < np { mutpal[mutpi] } else { 0u16 }
+        let ly = (k >> 8u64).to_i32()
+        let rem = k & 255u64
+        let bi = ((ybase + ly).to_u64() * 256u64) + rem
+        blocks[bi] = pid
+        k = k + 1u64
+    }
+}
+
+fn nbt_apply_sections(secs: Nbt, reg: Registry, mut blocks: Vec<u16>) -> bool {
+    if secs is .List(items) {
+        let si: u64 = 0u64
+        while si < items.len() {
+            nbt_apply_section(items[si].clone(), reg, mut blocks)
+            si = si + 1u64
+        }
+        return true
+    }
+    false
+}
+
+/// Fills `blocks` from a chunk NBT compound. Returns false for ungenerated (proto) chunks.
+fn nbt_fill_chunk(root: Nbt, reg: Registry, mut blocks: Vec<u16>) -> bool {
+    let status = nbt_text(root, "Status")
+    if status.len() > 0u64 && status != "minecraft:full" && status != "full" { return false }
+    let got = false
+    let secs_opt = nbt_get(root, "sections")
+    if secs_opt is .Some(xs) { got = nbt_apply_sections(xs.clone(), reg, mut blocks) }
+    if !got {
+        let secs2 = nbt_get(root, "Sections")
+        if secs2 is .Some(xs) { let _ = nbt_apply_sections(xs.clone(), reg, mut blocks) }
+    }
+    true
+}
+
+// ---------------------------------------------------------------- decompression
+
+fn mc_decompress(payload: [u8], comp: u8) -> Vec<u8> {
+    if comp == 2u8 {
+        // zlib stream (RFC 1950): 2-byte header (+4 with a preset dictionary) then raw deflate
+        if payload.len() < 6u64 { return Vec.new<u8>() }
+        let skip: u64 = if (payload[1] & 0x20u8) != 0u8 { 6u64 } else { 2u64 }
+        if payload.len() <= skip { return Vec.new<u8>() }
+        return std.compress.deflate.inflate_raw(payload[skip..payload.len()], 8388608u64) ?? Vec.new<u8>()
+    }
+    if comp == 1u8 {
+        return std.compress.gzip.decompress(payload, 8388608u64) ?? Vec.new<u8>()
+    }
+    if comp == 3u8 { return payload.to_vec() }
+    Vec.new<u8>()
+}
+
+fn mc_decompress_gz(data: Vec<u8>) -> Vec<u8> {
+    std.compress.gzip.decompress(data, 33554432u64) ?? Vec.new<u8>()
+}
+
+// ---------------------------------------------------------------- region import
+
+struct McImportState {
+    count: i32
+    spawn_top: i32
+    found_spawn: bool
+    tried: i32
+    raw_ok: i32
+    status_ok: i32
+    pos_ok: i32,
+}
+
+struct McInvEntry {
+    slot: i32,
+    item: u16,
+    count: u16,
+    dmg: u16,
+}
+
+fn mc_import_region_file(reg: Registry, path: str, mut out: std.bytes.Bytes, spawn_cx: i32, spawn_cz: i32, spawn_lx: i32, spawn_lz: i32, mut st: McImportState) needs { std.sys.Fs } {
+    let fd = read_bytes_opt(path)
+    if fd.len() < 8192u64 { return }
+    let water_id = reg.block_ids.lookup("water") ?? 0u16
+    let lava_id = reg.block_ids.lookup("lava") ?? 0u16
+    let idx: i32 = 0i32
+    while idx < 1024i32 {
+        if st.count >= 1024i32 { return }
+        let hoff = idx.to_u64() * 4u64
+        let loc = (fd[hoff].to_u64() << 24u64) | (fd[hoff + 1u64].to_u64() << 16u64) | (fd[hoff + 2u64].to_u64() << 8u64) | fd[hoff + 3u64].to_u64()
+        if (loc & 0xFFu64) > 0u64 {
+            st.tried = st.tried + 1i32
+            let off = (loc >> 8u64) * 4096u64
+            if off + 5u64 <= fd.len() {
+                let len = (fd[off].to_u64() << 24u64) | (fd[off + 1u64].to_u64() << 16u64) | (fd[off + 2u64].to_u64() << 8u64) | fd[off + 3u64].to_u64()
+                let comp = fd[off + 4u64]
+                let start = off + 5u64
+                let end = start + len
+                if len > 0u64 && end <= fd.len() {
+                    let raw = mc_decompress(fd[start..end], comp)
+                    if raw.len() > 3u64 {
+                        st.raw_ok = st.raw_ok + 1i32
+                        let nbt = nbt_root(raw)
+                        let status = nbt_text(nbt, "Status")
+                        let ok = if status.len() == 0u64 { true } else { status == "minecraft:full" || status == "full" }
+                        if ok {
+                            st.status_ok = st.status_ok + 1i32
+                            let cx = nbt_i32(nbt, "xPos", 999999i32)
+                            let cz = nbt_i32(nbt, "zPos", 999999i32)
+                            if cx != 999999i32 && cz != 999999i32 && cx > -30000000i32 && cx < 30000000i32 && cz > -30000000i32 && cz < 30000000i32 {
+                                st.pos_ok = st.pos_ok + 1i32
+                                let blocks = Vec.filled<u16>(98304u64, 0u16)
+                                if nbt_fill_chunk(nbt, reg, mut blocks) {
+                                    out.push_u32_le(cx.to_u32())
+                                    out.push_u32_le(cz.to_u32())
+                                    let i: u64 = 0u64
+                                    while i < 98304u64 {
+                                        out.push_u16_le(blocks[i])
+                                        i = i + 1u64
+                                    }
+                                    st.count = st.count + 1i32
+                                    if cx == spawn_cx && cz == spawn_cz && !st.found_spawn {
+                                        let yy: i32 = 383i32
+                                        while yy >= 0i32 {
+                                            let id = blocks[(yy.to_u64() * 256u64) + (spawn_lz.to_u64() * 16u64) + spawn_lx.to_u64()]
+                                            if id != 0u16 && id != water_id && id != lava_id {
+                                                st.spawn_top = yy - 64i32
+                                                st.found_spawn = true
+                                                break
+                                            }
+                                            yy = yy - 1i32
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        idx = idx + 1i32
+    }
+}
+
+fn mc_fail(mut g: Game, msg: str) -> bool {
+    game_msg(mut g, "MC import: ${msg}")
+    false
+}
+
+fn mc_import_world(mut g: Game, dir: str) -> bool needs { std.sys.Fs } {
+    let lvl_path = "${dir}\\level.dat"
+    if !file_exists(lvl_path) { return mc_fail(mut g, "level.dat not found") }
+    let lvl_raw = mc_decompress_gz(read_bytes_opt(lvl_path))
+    if lvl_raw.len() < 3u64 { return mc_fail(mut g, "level.dat decompress failed") }
+    let root = nbt_root(lvl_raw)
+    let data = nbt_get(root, "Data") ?? Nbt.End
+    let mutname = nbt_text(data, "LevelName")
+    if mutname.len() == 0u64 { mutname = "Minecraft World".clone() }
+    let muttime = nbt_i64(data, "Time", 0i64) % 24000i64
+    if muttime < 0i64 { muttime = muttime + 24000i64 }
+    // spawn
+    let mutsx = 0.0f64; let mutsy = 64.0f64; let mutsz = 0.0f64
+    let mutyaw = 0.0f32; let mutpitch = 0.0f32
+    let sp_opt = nbt_get(data, "spawn")
+    if sp_opt is .Some(xsp) {
+        let sp = xsp.clone()
+        let pos_opt = nbt_get(sp, "pos")
+        if pos_opt is .Some(xp) {
+            let pv = xp.clone()
+            mutsx = nbt_f64_at(pv, 0u64, 0.0)
+            mutsy = nbt_f64_at(pv, 1u64, 64.0)
+            mutsz = nbt_f64_at(pv, 2u64, 0.0)
+        }
+        mutyaw = nbt_f32(sp, "yaw", 0.0f32)
+        mutpitch = nbt_f32(sp, "pitch", 0.0f32)
+    } else {
+        mutsx = nbt_i64(data, "SpawnX", 0i64).to_f64()
+        mutsy = nbt_i64(data, "SpawnY", 64i64).to_f64()
+        mutsz = nbt_i64(data, "SpawnZ", 0i64).to_f64()
+    }
+    // player (older saves keep the singleplayer player inside level.dat)
+    let mutpx = mutsx + 0.5
+    let mutpy = mutsy
+    let mutpz = mutsz + 0.5
+    let mutpyaw = mutyaw
+    let mutppitch = mutpitch
+    let has_player_pos = false
+    let inv = Vec.new<McInvEntry>()
+    let pl_opt = nbt_get(data, "Player")
+    if pl_opt is .Some(xpl) {
+        let pl = xpl.clone()
+        let ppos = nbt_get(pl, "Pos")
+        if ppos is .Some(xpos) {
+            let pv = xpos.clone()
+            mutpx = nbt_f64_at(pv, 0u64, mutpx)
+            mutpy = nbt_f64_at(pv, 1u64, mutpy)
+            mutpz = nbt_f64_at(pv, 2u64, mutpz)
+            has_player_pos = true
+        }
+        let prot = nbt_get(pl, "Rotation")
+        if prot is .Some(xrot) {
+            let rv = xrot.clone()
+            mutpyaw = nbt_f64_at(rv, 0u64, mutpyaw.to_f64()).to_f32()
+            mutppitch = nbt_f64_at(rv, 1u64, mutppitch.to_f64()).to_f32()
+        }
+        let pinv = nbt_get(pl, "Inventory")
+        if pinv is .Some(xinv) {
+            let iv = xinv.clone()
+            if iv is .List(items) {
+                let ii: u64 = 0u64
+                while ii < items.len() {
+                    let it = items[ii].clone()
+                    let slot = nbt_i32(it, "Slot", 999i32)
+                    if slot >= 0i32 && slot < 36i32 {
+                        let cnt = nbt_i32(it, "count", 0i32)
+                        let dmg = nbt_i32(it, "Damage", 0i32)
+                        let mutiid: u16 = 0u16
+                        let id_opt = nbt_get(it, "id")
+                        if id_opt is .Some(xid) {
+                            if xid is .Text(nm) { mutiid = mc_item_id(nm, g.reg) }
+                        }
+                        if mutiid != 0u16 && cnt > 0i32 {
+                            inv.push(McInvEntry { slot, item: mutiid, count: cnt.to_u16(), dmg: dmg.to_u16() })
+                        }
+                    }
+                    ii = ii + 1u64
+                }
+            }
+        }
+    }
+    // world seed (also drives terrain generation outside the imported area)
+    let mutseed = seed_from_str(mutname)
+    let wgs_path = "${dir}\\data\\minecraft\\world_gen_settings.dat"
+    if file_exists(wgs_path) {
+        let wraw = mc_decompress_gz(read_bytes_opt(wgs_path))
+        if wraw.len() > 3u64 {
+            let wn = nbt_root(wraw)
+            let wd = nbt_get(wn, "data") ?? Nbt.End
+            let sd = nbt_get(wd, "seed") ?? Nbt.End
+            if sd is .Text(s) { mutseed = seed_from_str(s) }
+            if sd is .Long(v) { mutseed = v.clone().to_u64() }
+            if sd is .Int(v) { mutseed = v.to_i64().to_u64() }
+            if sd is .Bytes(bs) {
+                // 1.16..1.17 stored the seed as a big-endian 8-byte array
+                if bs.len() == 8u64 {
+                    let mutsv: u64 = 0u64
+                    let bi: u64 = 0u64
+                    while bi < 8u64 {
+                        mutsv = (mutsv << 8u64) | bs[bi].to_u64()
+                        bi = bi + 1u64
+                    }
+                    mutseed = mutsv
+                }
+            }
+        }
+    }
+    // region files
+    let sxf = mutsx.to_f32()
+    let szf = mutsz.to_f32()
+    let sbx = floor_i32(sxf)
+    let sbz = floor_i32(szf)
+    let spawn_cx = floor_div(sbx, 16i32)
+    let spawn_cz = floor_div(sbz, 16i32)
+    let spawn_lx = sbx - spawn_cx * 16i32
+    let spawn_lz = sbz - spawn_cz * 16i32
+    let rdir1 = "${dir}\\dimensions\\minecraft\\overworld\\region"
+    let rdir = if file_exists(rdir1) { rdir1.clone() } else { "${dir}\\region" }
+    if !file_exists(rdir) { return mc_fail(mut g, "region folder not found (only PC Java worlds are supported)") }
+    let entries = std.sys.Fs.list(rdir) ?? Vec.new<std.sys.DirEntry>()
+    let out = std.bytes.Bytes.with_capacity(8388608u64)
+    out.push_byte(66u8); out.push_byte(77u8); out.push_byte(67u8); out.push_byte(49u8)
+    let st = McImportState { count: 0i32, spawn_top: -1000i32, found_spawn: false, tried: 0i32, raw_ok: 0i32, status_ok: 0i32, pos_ok: 0i32 }
+    let e: u64 = 0u64
+    while e < entries.len() {
+        let nm = entries[e].name.clone()
+        if nm.len() > 4u64 && nm.ends_with(".mca") {
+            mc_import_region_file(g.reg, "${rdir}\\${nm}", mut out, spawn_cx, spawn_cz, spawn_lx, spawn_lz, mut st)
+        }
+        e = e + 1u64
+    }
+    if st.count == 0i32 { return mc_fail(mut g, "no full chunks found (entries=${entries.len()} tried=${st.tried} raw=${st.raw_ok} status=${st.status_ok} pos=${st.pos_ok})") }
+    if !has_player_pos && st.found_spawn {
+        mutpx = mutsx + 0.5
+        mutpy = (st.spawn_top + 1i32).to_f64()
+        mutpz = mutsz + 0.5
+    }
+    // write the BloodHorizon world folder
+    let folder = make_folder_name(g.root, mutname)
+    let wdir = "${g.root}/saves/${folder}"
+    if !mkdirs(wdir) { return mc_fail(mut g, "could not create world folder") }
+    if !write_bytes("${wdir}/mcchunks.bin", out.into_vec()) { return mc_fail(mut g, "could not write chunk data") }
+    let lb = std.bytes.Bytes.with_capacity(512u64)
+    lb.push_str("format=bloodhorizon1\n")
+    lb.push_str("name=${mutname}\n")
+    lb.push_str("seed=${mutseed}\n")
+    lb.push_str("time=${fmt_f64(muttime.to_f64(), 3u64)}\n")
+    lb.push_str("px=${fmt_f64(mutpx, 2u64)}\n")
+    lb.push_str("py=${fmt_f64(mutpy, 2u64)}\n")
+    lb.push_str("pz=${fmt_f64(mutpz, 2u64)}\n")
+    lb.push_str("yaw=${fmt_f64(mutpyaw.to_f64(), 2u64)}\n")
+    lb.push_str("pitch=${fmt_f64(mutppitch.to_f64(), 2u64)}\n")
+    lb.push_str("spawn_x=${fmt_f64(mutsx + 0.5, 2u64)}\n")
+    lb.push_str("spawn_y=${fmt_f64(mutsy, 2u64)}\n")
+    lb.push_str("spawn_z=${fmt_f64(mutsz + 0.5, 2u64)}\n")
+    lb.push_str("health=20.0\nfood=20.0\nsaturation=5.0\nxp=0.0\nxp_level=0\nair=15.0\n")
+    if !write_bytes("${wdir}/level.txt", lb.into_vec()) { return false }
+    let pb = std.bytes.Bytes.with_capacity(256u64)
+    pb.push_str("sel 0\n")
+    let pi: u64 = 0u64
+    while pi < inv.len() {
+        let ie = inv[pi]
+        pb.push_str("${ie.slot} ${ie.item} ${ie.count} ${ie.dmg}\n")
+        pi = pi + 1u64
+    }
+    if !write_bytes("${wdir}/player.txt", pb.into_vec()) { return mc_fail(mut g, "could not write player data") }
+    let loaded = load_world(mut g, folder)
+    if !loaded { return mc_fail(mut g, "imported world could not be loaded") }
+    true
+}
+
+/// Imports a Minecraft: Java Edition save directory. On success the world is loaded into g
+/// (the caller then starts loading chunks with begin_loading).
+pub fn mc_import_begin(mut g: Game, dir: str) -> bool needs { std.sys.Fs } {
+    mc_import_world(mut g, dir)
+}
+
+// ---------------------------------------------------------------- save discovery
+
+fn mc_collect_saves(root_dir: str, mut dirs: Vec<str>, mut labels: Vec<str>) needs { std.sys.Fs } {
+    if !file_exists(root_dir) { return }
+    let entries = std.sys.Fs.list(root_dir) ?? Vec.new<std.sys.DirEntry>()
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let nm = entries[i].name.clone()
+        let d = "${root_dir}\\${nm}"
+        if file_exists("${d}\\level.dat") {
+            dirs.push(d)
+            labels.push(nm)
+        }
+        i = i + 1u64
+    }
+}
+
+/// Lists saves inside every instance folder of a launcher's instances directory.
+fn mc_collect_instances(inst_root: str, mut dirs: Vec<str>, mut labels: Vec<str>) needs { std.sys.Fs } {
+    if !file_exists(inst_root) { return }
+    let entries = std.sys.Fs.list(inst_root) ?? Vec.new<std.sys.DirEntry>()
+    let ei: u64 = 0u64
+    while ei < entries.len() {
+        let base = "${inst_root}\\${entries[ei].name}"
+        let s1 = "${base}\\game\\saves"
+        let s2 = "${base}\\.minecraft\\saves"
+        let s3 = "${base}\\minecraft\\saves"
+        if file_exists(s1) { mc_collect_saves(s1, mut dirs, mut labels) }
+        else if file_exists(s2) { mc_collect_saves(s2, mut dirs, mut labels) }
+        else if file_exists(s3) { mc_collect_saves(s3, mut dirs, mut labels) }
+        ei = ei + 1u64
+    }
+}
+
+/// Finds Minecraft: Java Edition saves in the vanilla launcher folder, Prism/MultiMC style
+/// instances and Crit Launcher style instances on fixed drives (C..L).
+pub fn mc_find_saves() -> (Vec<str>, Vec<str>) needs { std.sys.Fs, std.sys.Env } {
+    let dirs = Vec.new<str>()
+    let labels = Vec.new<str>()
+    let app = std.sys.Env.var("APPDATA")
+    if app is .Some(a) {
+        mc_collect_saves("${a}\\.minecraft\\saves", mut dirs, mut labels)
+        mc_collect_instances("${a}\\PrismLauncher\\instances", mut dirs, mut labels)
+        mc_collect_instances("${a}\\MultiMC\\instances", mut dirs, mut labels)
+    }
+    let letters = ["C", "D", "E", "F", "G", "H", "I", "J", "K", "L"]
+    let li: u64 = 0u64
+    while li < letters.len() {
+        mc_collect_instances("${letters[li]}:\\crit launcher\\launcher_data\\instances", mut dirs, mut labels)
+        mc_collect_instances("${letters[li]}:\\PrismLauncher\\instances", mut dirs, mut labels)
+        li = li + 1u64
+    }
+    (dirs, labels)
+}

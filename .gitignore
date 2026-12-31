@@ -1,0 +1,27 @@
+# Generated game assets (vanilla textures/sounds/lang are NOT redistributed)
+assets/
+
+# Local worlds, imported Minecraft chunks, audio cache
+saves/
+
+# Build output
+bin/
+*.exe
+*.pdb
+*.obj
+*.lib
+*.exp
+
+# Local settings and runtime captures
+config.txt
+screenshots/
+*.bmp
+*.png
+!docs/**/*.png
+
+# Debug / tool caches
+debug_*.txt
+*.log
+node_modules/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,760 @@
+// player.blood - first-person controller, mining, placing, combat, vitals.
+namespace bloodhorizon
+
+pub fn play_sfx(mut g: Game, event: str, vol: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    audio_play(mut g.audio, g.reg, event, vol, g.now)
+}
+
+pub fn key(g: Game, vk: i32) -> bool {
+    g.keys_down[vk.to_u64()]
+}
+
+pub fn key_tap(g: Game, vk: i32) -> bool {
+    g.keys_down[vk.to_u64()] && !g.keys_prev[vk.to_u64()]
+}
+
+pub fn block_sound(reg: Registry, id: u16, action: str) -> str {
+    if id == 0u16 { return "block.stone.${action}" }
+    let mat = reg.blocks[id.to_u64()].sound
+    let ev = "block.${mat}.${action}"
+    if reg.sound_ids.contains(ev) { return ev }
+    if mat == "coarse_dirt" || mat == "rooted_dirt" || mat == "dirt" || mat == "farmland" || mat == "mud" {
+        let alt = "block.gravel.${action}"
+        if reg.sound_ids.contains(alt) { return alt }
+        let alt2 = "block.grass.${action}"
+        if reg.sound_ids.contains(alt2) { return alt2 }
+    }
+    if mat == "cloth" {
+        let alt = "block.wool.${action}"
+        if reg.sound_ids.contains(alt) { return alt }
+    }
+    if mat == "wood" && action == "hit" {
+        return "block.wood.hit"
+    }
+    let f1 = "block.grass.${action}"
+    if reg.sound_ids.contains(f1) { return f1 }
+    "block.stone.${action}"
+}
+
+pub fn eye_height(g: Game) -> f32 {
+    if g.sneak { 1.46f32 } else { 1.62f32 }
+}
+
+fn approach(cur: f32, target: f32, max_delta: f32) -> f32 {
+    if cur < target {
+        let v = cur + max_delta
+        if v > target { target } else { v }
+    } else {
+        let v = cur - max_delta
+        if v < target { target } else { v }
+    }
+}
+
+fn vec_remove_item_ent(mut g: Game, i: u64) -> bool {
+    try { g.items.swap_remove(i)?; true } catch { _ => false }
+}
+
+fn vec_remove_mob(mut g: Game, i: u64) -> bool {
+    try { g.mobs.swap_remove(i)?; true } catch { _ => false }
+}
+
+pub fn add_xp(mut g: Game, amount: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if amount <= 0.0f32 { return }
+    g.xp = g.xp + amount
+    let need = (g.xp_level + 1i32).to_f32() * 8.0f32
+    while g.xp >= need {
+        g.xp = g.xp - need
+        g.xp_level = g.xp_level + 1i32
+        play_sfx(mut g, "entity.player.levelup", 0.6f32)
+        need = (g.xp_level + 1i32).to_f32() * 8.0f32
+    }
+}
+
+pub fn drop_item(mut g: Game, x: f32, y: f32, z: f32, stack: Stack, vx: f32, vy: f32, vz: f32) {
+    if stack.item == 0u16 || stack.count == 0u16 { return }
+    if g.items.len() >= 256u64 {
+        let _ = vec_remove_item_ent(mut g, 0u64)
+    }
+    g.items.push(item_ent_new(x, y, z, stack, vx, vy, vz))
+}
+
+pub fn drop_item_named(mut g: Game, name: str, count: u16, x: f32, y: f32, z: f32) {
+    if g.reg.item_ids.lookup(name) is .Some(id) {
+        let vx = rng_range(mut g.rng, -1.6f32, 1.6f32)
+        let vz = rng_range(mut g.rng, -1.6f32, 1.6f32)
+        drop_item(mut g, x, y, z, stack_new(id, count), vx, 2.8f32, vz)
+    }
+}
+
+pub fn mob_kill_loot(mut g: Game, kind: u8, x: f32, y: f32, z: f32) {
+    if kind == MOB_ZOMBIE {
+        if rng_chance(mut g.rng, 0.75f32) { drop_item_named(mut g, "rotten_flesh", 1u16, x, y, z) }
+        if rng_chance(mut g.rng, 0.03f32) { drop_item_named(mut g, "iron_ingot", 1u16, x, y, z) }
+    } else if kind == MOB_SKELETON {
+        drop_item_named(mut g, "bone", 1u16 + rng_below(mut g.rng, 2u64).to_u16(), x, y, z)
+        if rng_chance(mut g.rng, 0.5f32) { drop_item_named(mut g, "arrow", 1u16, x, y, z) }
+    } else if kind == MOB_CREEPER {
+        if rng_chance(mut g.rng, 0.85f32) { drop_item_named(mut g, "gunpowder", 1u16, x, y, z) }
+    } else if kind == MOB_SPIDER {
+        if rng_chance(mut g.rng, 0.7f32) { drop_item_named(mut g, "string", 1u16, x, y, z) }
+    } else if kind == MOB_PIG {
+        drop_item_named(mut g, "porkchop", 1u16 + rng_below(mut g.rng, 2u64).to_u16(), x, y, z)
+    } else if kind == MOB_COW {
+        drop_item_named(mut g, "beef", 1u16 + rng_below(mut g.rng, 2u64).to_u16(), x, y, z)
+        if rng_chance(mut g.rng, 0.7f32) { drop_item_named(mut g, "leather", 1u16, x, y, z) }
+    } else if kind == MOB_SHEEP {
+        drop_item_named(mut g, "mutton", 1u16 + rng_below(mut g.rng, 2u64).to_u16(), x, y, z)
+        drop_item_named(mut g, "white_wool", 1u16, x, y, z)
+    } else if kind == MOB_CHICKEN {
+        drop_item_named(mut g, "chicken", 1u16, x, y, z)
+        if rng_chance(mut g.rng, 0.5f32) { drop_item_named(mut g, "feather", 1u16, x, y, z) }
+    }
+}
+
+// ---------------------------------------------------------------- damage & death
+
+pub fn player_damage(mut g: Game, amount: f32, cause: str, kx: f32, kz: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if g.screen == SCR_DEATH || g.health <= 0.0f32 { return }
+    let ap = armor_total(g.inv, g.reg)
+    let dmg = amount * (1.0f32 - clamp_f32(ap.to_f32() * 0.04f32, 0.0f32, 0.8f32))
+    if dmg < 0.0f32 { dmg = 0.0f32 }
+    g.health = g.health - dmg
+    g.hurt_flash = 0.45f32
+    if kx != 0.0f32 || kz != 0.0f32 {
+        g.vx = g.vx + kx
+        g.vz = g.vz + kz
+        if g.on_ground { g.vy = 5.0f32 }
+    }
+    if g.health <= 0.0f32 {
+        g.health = 0.0f32
+        g.death_cause = cause.clone()
+        g.screen = SCR_DEATH
+        g.eating = false
+        g.eat_t = 0.0f32
+        play_sfx(mut g, "entity.player.death", 0.9f32)
+    } else {
+        play_sfx(mut g, "entity.player.hurt", 0.85f32)
+    }
+}
+
+pub fn player_respawn(mut g: Game) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    g.health = g.max_health
+    g.food = 20.0f32
+    g.saturation = 5.0f32
+    g.exhaustion = 0.0f32
+    g.air = 15.0f32
+    g.px = g.spawn_x; g.py = g.spawn_y; g.pz = g.spawn_z
+    g.vx = 0.0f32; g.vy = 0.0f32; g.vz = 0.0f32
+    g.fall_start_y = g.py
+    g.hurt_flash = 0.0f32
+    g.death_cause = ""
+    g.screen = SCR_NONE
+    g.fade = 1.0f32
+}
+
+// ---------------------------------------------------------------- breaking blocks
+
+pub fn break_block(mut g: Game, x: i32, y: i32, z: i32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    let id = world_get_block(g.w, x, y, z)
+    if id == 0u16 { return }
+    let bd = g.reg.blocks[id.to_u64()]
+    if bd.hardness < 0.0f32 { return }
+    world_set_block(mut g.w, g.reg, x, y, z, 0u16, true)
+    play_sfx(mut g, block_sound(g.reg, id, "break"), 0.8f32)
+    let held = g.inv.slots[g.inv.sel.to_u64()]
+    let can = can_harvest(g.reg, id, held.item)
+    if can {
+        let out = Vec.new<Stack>()
+        roll_block_drops(g.reg, id, mut out, mut g.rng)
+        let i: u64 = 0u64
+        while i < out.len() {
+            let s = out[i]
+            let vx = rng_range(mut g.rng, -1.4f32, 1.4f32)
+            let vz = rng_range(mut g.rng, -1.4f32, 1.4f32)
+            drop_item(mut g, x.to_f32() + 0.5f32, y.to_f32() + 0.35f32, z.to_f32() + 0.5f32, s, vx, 2.6f32, vz)
+            i = i + 1u64
+        }
+    }
+    // ore experience
+    let nm = bd.name
+    if str_has(nm, "ore") || nm == "ancient_debris" {
+        add_xp(mut g, 1.0f32 + rng_below(mut g.rng, 3u64).to_f32())
+    }
+    // tool durability
+    if held.count > 0u16 && held.item != 0u16 {
+        let md = g.reg.items[held.item.to_u64()].max_damage
+        if md > 0u16 && (bd.hardness > 0.0f32) {
+            let nd = held.dmg + 1u16
+            if nd >= md {
+                g.inv.slots[g.inv.sel.to_u64()] = stack_empty()
+                play_sfx(mut g, "entity.item.break", 0.9f32)
+            } else {
+                g.inv.slots[g.inv.sel.to_u64()].dmg = nd
+            }
+        }
+    }
+    g.exhaustion = g.exhaustion + 0.01f32
+    g.mine_progress = 0.0f32
+    g.mine_active = false
+    // sand/gravel above falls as a dropped item (simple gravity handling)
+    if y + 1i32 <= 319i32 {
+        let above = world_get_block(g.w, x, y + 1i32, z)
+        if above != 0u16 && (g.reg.blocks[above.to_u64()].flags & BF_GRAVITY) != 0u16 {
+            // let it drop: remove and spawn item at this cell
+            world_set_block(mut g.w, g.reg, x, y + 1i32, z, 0u16, true)
+            drop_item(mut g, x.to_f32() + 0.5f32, y.to_f32() + 0.4f32, z.to_f32() + 0.5f32, stack_new(above, 1u16), 0.0f32, 0.0f32, 0.0f32)
+        }
+    }
+}
+
+/// Explosion destroys blocks in a sphere (no drops, like creeper terrain damage).
+pub fn explode_at(mut g: Game, cx: f32, cy: f32, cz: f32, radius: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    let r = radius.to_i32() + 1i32
+    let bx0 = floor_i32(cx); let by0 = floor_i32(cy); let bz0 = floor_i32(cz)
+    let dy: i32 = -r
+    while dy <= r {
+        let dz: i32 = -r
+        while dz <= r {
+            let dx: i32 = -r
+            while dx <= r {
+                let d2 = (dx * dx + dy * dy + dz * dz).to_f32()
+                if d2 <= radius * radius {
+                    let x = bx0 + dx; let y = by0 + dy; let z = bz0 + dz
+                    if y >= -64i32 && y <= 319i32 {
+                        let id = world_get_block(g.w, x, y, z)
+                        if id != 0u16 {
+                            let bd = g.reg.blocks[id.to_u64()]
+                            if (bd.flags & BF_LIQUID) == 0u16 && bd.hardness >= 0.0f32 && bd.blast < 30.0f32 {
+                                world_set_block(mut g.w, g.reg, x, y, z, 0u16, true)
+                            }
+                        }
+                    }
+                }
+                dx = dx + 1i32
+            }
+            dz = dz + 1i32
+        }
+        dy = dy + 1i32
+    }
+}
+
+// ---------------------------------------------------------------- player tick
+
+pub fn player_update(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if g.screen != SCR_NONE { return }
+    if g.attack_cd > 0.0f32 { g.attack_cd = g.attack_cd - dt }
+    if g.swing_t > 0.0f32 { g.swing_t = g.swing_t - dt }
+    if g.hurt_flash > 0.0f32 { g.hurt_flash = g.hurt_flash - dt }
+    if g.item_name_time > 0.0f32 { g.item_name_time = g.item_name_time - dt }
+    // mouse look
+    g.yaw = g.yaw + g.look_dx
+    g.pitch = clamp_f32(g.pitch + g.look_dy, -89.0f32, 89.0f32)
+    g.look_dx = 0.0f32
+    g.look_dy = 0.0f32
+    if g.yaw > 360.0f32 { g.yaw = g.yaw - 360.0f32 }
+    if g.yaw < 0.0f32 { g.yaw = g.yaw + 360.0f32 }
+    // hotbar 1..9
+    let hk: i32 = 0i32
+    while hk < 9i32 {
+        if key_tap(g, 49i32 + hk) {
+            if g.inv.sel != hk {
+                g.inv.sel = hk
+                let s = g.inv.slots[hk.to_u64()]
+                if s.count > 0u16 { g.item_name = item_display(g, s.item).clone(); g.item_name_time = 2.0f32 }
+            }
+        }
+        hk = hk + 1i32
+    }
+    player_movement(mut g, dt)
+    // target block
+    let d = view_dir(g.yaw, g.pitch)
+    let eye = g.py + eye_height(g)
+    g.target_hit = raycast_block(g.w, g.reg, g.px, eye, g.pz, d.0, d.1, d.2, 5.0f32)
+    if g.lmb_press { player_attack(mut g) }
+    player_mine(mut g, dt)
+    player_use(mut g, dt)
+    player_pickup(mut g, dt)
+    player_vitals(mut g, dt)
+}
+
+pub fn item_display(g: Game, item: u16) -> str {
+    if item == 0u16 || item.to_u64() >= g.reg.items.len() { return "Air" }
+    let nm = g.reg.items[item.to_u64()].name
+    title_case(nm)
+}
+
+/// Converts snake_case id to Title Case words.
+pub fn title_case(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 4u64)
+    let raw: [u8] = s
+    let cap = true
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c = raw[i]
+        if c == 95u8 {
+            b.push_byte(32u8)
+            cap = true
+        } else if c >= 48u8 && c <= 57u8 {
+            b.push_byte(c)
+            cap = true
+        } else if cap && c >= 97u8 && c <= 122u8 {
+            b.push_byte(c - 32u8)
+            cap = false
+        } else {
+            b.push_byte(c)
+            cap = false
+        }
+        i = i + 1u64
+    }
+    b.to_str() ?? s.clone()
+}
+
+fn player_movement(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    let yr = g.yaw * 0.017453292f32
+    let fx = -std.f32.sin(yr)
+    let fz = std.f32.cos(yr)
+    let rx = -std.f32.cos(yr)
+    let rz = -std.f32.sin(yr)
+    let wx: f32 = 0.0f32
+    let wz: f32 = 0.0f32
+    let fwd = key(g, 87i32) // W
+    let back = key(g, 83i32) // S
+    let left = key(g, 65i32) // A
+    let right = key(g, 68i32) // D
+    if fwd { wx = wx + fx; wz = wz + fz }
+    if back { wx = wx - fx; wz = wz - fz }
+    if right { wx = wx + rx; wz = wz + rz }
+    if left { wx = wx - rx; wz = wz - rz }
+    let wl = std.f32.sqrt(wx * wx + wz * wz)
+    if wl > 0.001f32 { wx = wx / wl; wz = wz / wl }
+    // environment
+    let feet_id = world_get_block(g.w, floor_i32(g.px), floor_i32(g.py + 0.15f32), floor_i32(g.pz))
+    let waist_id = world_get_block(g.w, floor_i32(g.px), floor_i32(g.py + 0.9f32), floor_i32(g.pz))
+    let in_water = feet_id == g.reg.b_water || waist_id == g.reg.b_water
+    let in_lava = feet_id == g.reg.b_lava || waist_id == g.reg.b_lava
+    let was_in_water = g.in_water
+    g.in_water = in_water
+    let eye_id = world_get_block(g.w, floor_i32(g.px), floor_i32(g.py + eye_height(g)), floor_i32(g.pz))
+    g.head_in_water = eye_id == g.reg.b_water
+    let shift = key(g, VK_SHIFT)
+    g.sneak = shift && g.on_ground && !in_water
+    let ctrl = key(g, VK_CONTROL)
+    g.sprint = (ctrl || fwd) && fwd && !g.sneak && !back && g.food > 6.0f32 && wl > 0.1f32
+    let speed: f32 = 4.3f32
+    if g.sneak { speed = 1.3f32 } else if g.sprint { speed = 5.6f32 }
+    if in_water { speed = if g.sprint { 2.7f32 } else { 2.1f32 } }
+    if in_lava { speed = 1.2f32 }
+    // horizontal acceleration
+    let accel: f32 = 16.0f32
+    if !g.on_ground { accel = 5.0f32 }
+    if in_water { accel = 6.0f32 }
+    let tvx = wx * speed
+    let tvz = wz * speed
+    let f = clamp_f32(accel * dt, 0.0f32, 1.0f32)
+    g.vx = g.vx + (tvx - g.vx) * f
+    g.vz = g.vz + (tvz - g.vz) * f
+    // vertical
+    let jump = key(g, VK_SPACE)
+    if in_water || in_lava {
+        g.vy = g.vy - 9.0f32 * dt
+        if jump { g.vy = g.vy + 26.0f32 * dt }
+        if g.vy > 3.2f32 { g.vy = 3.2f32 }
+        if g.vy < -3.2f32 { g.vy = -3.2f32 }
+    } else {
+        if jump && g.on_ground {
+            g.vy = 8.6f32
+            g.on_ground = false
+            g.exhaustion = g.exhaustion + (if g.sprint { 0.2f32 } else { 0.05f32 })
+        }
+        g.vy = g.vy - 32.0f32 * dt
+        if g.vy < -60.0f32 { g.vy = -60.0f32 }
+    }
+    let x0 = g.px; let y0 = g.py; let z0 = g.pz
+    let was_ground = g.on_ground
+    if g.vy > 0.0f32 && !in_water { g.fall_start_y = g.py }
+    let h = if g.sneak { 1.5f32 } else { 1.8f32 }
+    let res = move_body(g.w, g.reg, x0, y0, z0, g.vx, g.vy, g.vz, 0.3f32, h, dt)
+    let nx = res.x; let ny = res.y; let nz = res.z
+    let nvy = res.vy
+    let ground = res.on_ground
+    // step up 0.6 when walking into a low obstacle on the ground
+    if (res.hit_x || res.hit_z) && was_ground && wl > 0.1f32 && !in_water {
+        let up = move_body(g.w, g.reg, x0, y0 + 0.62f32, z0, tvx, 0.0f32, tvz, 0.3f32, h, dt)
+        if !up.hit_x && !up.hit_z && (up.x != x0 || up.z != z0) {
+            nx = up.x; nz = up.z
+            ny = up.y
+            // settle back down onto the step
+            let dn = move_body(g.w, g.reg, nx, ny, nz, 0.0f32, -3.0f32, 0.0f32, 0.3f32, h, dt)
+            ny = dn.y
+            ground = dn.on_ground
+            nvy = 0.0f32
+        }
+    }
+    g.px = nx; g.py = ny; g.pz = nz
+    g.vx = res.vx; g.vz = res.vz
+    g.vy = nvy
+    g.on_ground = ground
+    // fall damage / landing
+    if ground && !was_ground {
+        let fall = g.fall_start_y - ny
+        if fall > 3.4f32 && !was_in_water {
+            let dmg = floor_f32(fall - 3.0f32)
+            if dmg > 0.0f32 {
+                play_sfx(mut g, "entity.player.big_fall", 0.8f32)
+                player_damage(mut g, dmg, "fell from a high place", 0.0f32, 0.0f32)
+            }
+        }
+        g.fall_start_y = ny
+    }
+    if ground { g.fall_start_y = ny }
+    // moving distance for footsteps / bobbing
+    let mdx = g.px - x0; let mdz = g.pz - z0
+    let md = std.f32.sqrt(mdx * mdx + mdz * mdz)
+    if ground && md > 0.0005f32 {
+        g.walk_dist = g.walk_dist + md
+        g.bob_phase = g.bob_phase + md * 2.4f32
+        g.step_dist = g.step_dist + md
+        if g.step_dist > 2.1f32 {
+            g.step_dist = g.step_dist - 2.1f32
+            let below = world_get_block(g.w, floor_i32(g.px), floor_i32(g.py - 0.2f32), floor_i32(g.pz))
+            if below != 0u16 {
+                play_sfx(mut g, block_sound(g.reg, below, "step"), 0.32f32)
+            }
+        }
+        if g.sprint { g.exhaustion = g.exhaustion + md * 0.1f32 }
+        else if !g.sneak { g.exhaustion = g.exhaustion + md * 0.01f32 }
+    }
+    if in_water && !was_in_water && g.vy < -3.0f32 {
+        play_sfx(mut g, "entity.player.splash", 0.7f32)
+    }
+    if in_lava {
+        if g.hurt_flash <= 0.05f32 {
+            player_damage(mut g, 4.0f32, "tried to swim in lava", 0.0f32, 0.0f32)
+        }
+    }
+    // simple mob collision push (players cannot walk through mobs)
+    let mi: u64 = 0u64
+    while mi < g.mobs.len() {
+        let mw = mob_width(g.mobs[mi].kind) * 0.5f32 + 0.3f32
+        let dx = g.px - g.mobs[mi].x
+        let dz = g.pz - g.mobs[mi].z
+        let dyy = g.py - g.mobs[mi].y
+        if dyy > -1.8f32 && dyy < 1.9f32 {
+            let d2 = dx * dx + dz * dz
+            if d2 < mw * mw && d2 > 0.0001f32 {
+                let d = std.f32.sqrt(d2)
+                let push = (mw - d) * 0.6f32
+                g.px = g.px + dx / d * push
+                g.pz = g.pz + dz / d * push
+            }
+        }
+        mi = mi + 1u64
+    }
+    if g.py < -72.0f32 {
+        player_damage(mut g, 200.0f32, "fell out of the world", 0.0f32, 0.0f32)
+    }
+}
+
+fn player_mine(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if g.lmb && g.target_hit.hit && g.attack_cd <= 0.0f32 {
+        let tx = g.target_hit.bx; let ty = g.target_hit.by; let tz = g.target_hit.bz
+        let id = world_get_block(g.w, tx, ty, tz)
+        let held = g.inv.slots[g.inv.sel.to_u64()]
+        let mt = mine_time(g.reg, id, held.item)
+        if mt < 0.0f32 {
+            g.mine_active = false
+            g.mine_progress = 0.0f32
+            return
+        }
+        if !g.mine_active || g.mine_x != tx || g.mine_y != ty || g.mine_z != tz {
+            g.mine_active = true
+            g.mine_progress = 0.0f32
+            g.mine_sound_t = 0.0f32
+        }
+        g.mine_x = tx; g.mine_y = ty; g.mine_z = tz
+        let t = if mt < 0.05f32 { 0.05f32 } else { mt }
+        g.mine_progress = g.mine_progress + dt / t
+        if g.swing_t <= 0.0f32 { g.swing_t = 0.25f32 }
+        g.mine_sound_t = g.mine_sound_t - dt
+        if g.mine_sound_t <= 0.0f32 {
+            g.mine_sound_t = 0.22f32
+            play_sfx(mut g, block_sound(g.reg, id, "hit"), 0.25f32)
+        }
+        if g.mine_progress >= 1.0f32 {
+            break_block(mut g, tx, ty, tz)
+            g.mine_active = false
+            g.mine_progress = 0.0f32
+        }
+    } else {
+        g.mine_active = false
+        g.mine_progress = 0.0f32
+    }
+}
+
+fn player_attack(mut g: Game) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if g.attack_cd > 0.0f32 { return }
+    let eye = g.py + eye_height(g)
+    let d = view_dir(g.yaw, g.pitch)
+    let best: i64 = -1i64
+    let best_t: f32 = 1.0e9f32
+    let i: u64 = 0u64
+    while i < g.mobs.len() {
+        let mx = g.mobs[i].x - g.px
+        let my = g.mobs[i].y + mob_height(g.mobs[i].kind) * 0.5f32 - eye
+        let mz = g.mobs[i].z - g.pz
+        let along = mx * d.0 + my * d.1 + mz * d.2
+        if along > 0.1f32 && along < 4.0f32 {
+            let l2 = mx * mx + my * my + mz * mz
+            let perp2 = l2 - along * along
+            let rr = mob_width(g.mobs[i].kind) * 0.5f32 + 0.45f32
+            if perp2 < rr * rr && along < best_t {
+                best_t = along
+                best = i.to_i64()
+            }
+        }
+        i = i + 1u64
+    }
+    g.swing_t = 0.28f32
+    if best < 0i64 { return }
+    let bi = best.to_u64()
+    let kind = g.mobs[bi].kind
+    let held = g.inv.slots[g.inv.sel.to_u64()]
+    let dmg: f32 = 1.0f32
+    if held.item != 0u16 {
+        let td = g.reg.items[held.item.to_u64()]
+        if td.tool_kind == 1u8 || td.tool_kind == 3u8 {
+            dmg = tier_attack(td.tier)
+        }
+    }
+    // critical hit when falling
+    let crit = !g.on_ground && g.vy < -0.5f32
+    if crit { dmg = dmg * 1.5f32 }
+    g.mobs[bi].hp = g.mobs[bi].hp - dmg
+    g.mobs[bi].hurt_t = 0.35f32
+    g.mobs[bi].panic = 6.0f32
+    let dx = g.mobs[bi].x - g.px
+    let dz = g.mobs[bi].z - g.pz
+    let dl = std.f32.sqrt(dx * dx + dz * dz)
+    if dl > 0.001f32 {
+        g.mobs[bi].vx = dx / dl * 5.5f32
+        g.mobs[bi].vz = dz / dl * 5.5f32
+        g.mobs[bi].vy = 4.2f32
+        g.mobs[bi].on_ground = false
+    }
+    if crit { play_sfx(mut g, "entity.player.attack.crit", 0.7f32) }
+    else { play_sfx(mut g, "entity.player.attack.strong", 0.6f32) }
+    g.attack_cd = 0.42f32
+    g.exhaustion = g.exhaustion + 0.1f32
+    // tool durability
+    if held.count > 0u16 && held.item != 0u16 {
+        let md = g.reg.items[held.item.to_u64()].max_damage
+        if md > 0u16 {
+            let nd = held.dmg + 1u16
+            if nd >= md {
+                g.inv.slots[g.inv.sel.to_u64()] = stack_empty()
+                play_sfx(mut g, "entity.item.break", 0.9f32)
+            } else {
+                g.inv.slots[g.inv.sel.to_u64()].dmg = nd
+            }
+        }
+    }
+    let mname = mob_name(kind)
+    let hrt = "entity.${mname}.hurt"
+    if g.reg.sound_ids.contains(hrt) { play_sfx(mut g, hrt, 0.7f32) }
+    if g.mobs[bi].hp <= 0.0f32 {
+        let mx = g.mobs[bi].x; let my = g.mobs[bi].y; let mz = g.mobs[bi].z
+        mob_kill_loot(mut g, kind, mx, my + 0.4f32, mz)
+        let drt = "entity.${mname}.death"
+        if g.reg.sound_ids.contains(drt) { play_sfx(mut g, drt, 0.75f32) }
+        if mob_hostile(kind) { add_xp(mut g, 4.0f32 + rng_below(mut g.rng, 3u64).to_f32()) }
+        let _ = vec_remove_mob(mut g, bi)
+    }
+}
+
+fn furnace_index(mut g: Game, x: i32, y: i32, z: i32) -> i64 {
+    let pk = pkey(x, y, z)
+    let i: u64 = 0u64
+    while i < g.furnace_keys.len() {
+        if g.furnace_keys[i] == pk { return i.to_i64() }
+        i = i + 1u64
+    }
+    -1i64
+}
+
+pub fn block_overlaps_player(g: Game, bx: i32, by: i32, bz: i32) -> bool {
+    let x0 = bx.to_f32(); let x1 = x0 + 1.0f32
+    let y0 = by.to_f32(); let y1 = y0 + 1.0f32
+    let z0 = bz.to_f32(); let z1 = z0 + 1.0f32
+    let px0 = g.px - 0.3f32; let px1 = g.px + 0.3f32
+    let py0 = g.py; let py1 = g.py + 1.8f32
+    let pz0 = g.pz - 0.3f32; let pz1 = g.pz + 0.3f32
+    if x1 <= px0 || x0 >= px1 { return false }
+    if y1 <= py0 || y0 >= py1 { return false }
+    if z1 <= pz0 || z0 >= pz1 { return false }
+    true
+}
+
+fn player_use(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    let held = g.inv.slots[g.inv.sel.to_u64()]
+    let opened = false
+    if g.rmb_press && g.target_hit.hit {
+        let tx = g.target_hit.bx; let ty = g.target_hit.by; let tz = g.target_hit.bz
+        let tid = world_get_block(g.w, tx, ty, tz)
+        let tname = g.reg.blocks[tid.to_u64()].name
+        if tname == "crafting_table" {
+            g.craft_size = 3i32
+            g.screen = SCR_TABLE
+            g.mine_active = false
+            play_sfx(mut g, "ui.button.click", 0.5f32)
+            opened = true
+        } else if tname == "furnace" || tname == "blast_furnace" || tname == "smoker" {
+            let fi = furnace_index(mut g, tx, ty, tz)
+            if fi < 0i64 {
+                g.furnaces.push(furnace_new())
+                g.furnace_keys.push(pkey(tx, ty, tz))
+                fi = (g.furnaces.len() - 1u64).to_i64()
+            }
+            g.open_furnace = fi
+            g.screen = SCR_FURNACE
+            g.mine_active = false
+            play_sfx(mut g, "ui.button.click", 0.5f32)
+            opened = true
+        }
+    }
+    if opened { return }
+    // eating (hold right mouse with food)
+    if g.rmb && held.count > 0u16 && held.item != 0u16 {
+        let fd = g.reg.items[held.item.to_u64()]
+        if fd.food > 0u8 && g.food < 20.0f32 {
+            if !g.eating {
+                g.eating = true
+                g.eat_t = 0.0f32
+                play_sfx(mut g, "entity.generic.eat", 0.5f32)
+            }
+            g.eat_t = g.eat_t + dt
+            g.swing_t = 0.25f32
+            if g.eat_t >= 1.6f32 {
+                g.food = clamp_f32(g.food + fd.food.to_f32(), 0.0f32, 20.0f32)
+                g.saturation = clamp_f32(g.saturation + fd.saturation, 0.0f32, 20.0f32)
+                inv_consume_selected(mut g.inv, 1u16)
+                g.eating = false
+                g.eat_t = 0.0f32
+                play_sfx(mut g, "entity.player.burp", 0.6f32)
+            }
+        } else {
+            g.eating = false
+            g.eat_t = 0.0f32
+        }
+    } else {
+        g.eating = false
+        g.eat_t = 0.0f32
+    }
+    // block placement on press
+    if g.rmb_press && !opened && g.target_hit.hit && held.count > 0u16 && held.item != 0u16 {
+        let fd = g.reg.items[held.item.to_u64()]
+        let bid = fd.block
+        if bid != 65535u16 {
+            // sneak+use with a block in hand places instead of eating; foods that are blocks are rare (cake)
+            let dir = face_dir(g.target_hit.face)
+            let nx = g.target_hit.bx + dir.0
+            let ny = g.target_hit.by + dir.1
+            let nz = g.target_hit.bz + dir.2
+            if ny >= -64i32 && ny <= 319i32 {
+                let cur = world_get_block(g.w, nx, ny, nz)
+                let ok = cur == 0u16
+                if !ok {
+                    let cf = g.reg.blocks[cur.to_u64()].flags
+                    if (cf & BF_REPLACEABLE) != 0u16 && (cf & BF_LIQUID) == 0u16 { ok = true }
+                }
+                let nbd = g.reg.blocks[bid.to_u64()]
+                if ok && (nbd.flags & BF_SOLID) != 0u16 && block_overlaps_player(g, nx, ny, nz) { ok = false }
+                if ok && (nbd.flags & BF_LIQUID) != 0u16 && block_overlaps_player(g, nx, ny, nz) { ok = false }
+                if ok {
+                    world_set_block(mut g.w, g.reg, nx, ny, nz, bid, true)
+                    play_sfx(mut g, block_sound(g.reg, bid, "place"), 0.7f32)
+                    inv_consume_selected(mut g.inv, 1u16)
+                    g.swing_t = 0.25f32
+                }
+            }
+        }
+    }
+}
+
+fn player_pickup(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    let i: u64 = 0u64
+    while i < g.items.len() {
+        let cy = g.py + 0.9f32
+        let dx = g.items[i].x - g.px
+        let dy = g.items[i].y + 0.15f32 - cy
+        let dz = g.items[i].z - g.pz
+        let d2 = dx * dx + dy * dy + dz * dz
+        if g.items[i].pickup_delay <= 0.0f32 && d2 < 2.2f32 * 2.2f32 {
+            let st = g.items[i].stack
+            let rem = inv_add(mut g.inv, g.reg, st)
+            if rem.item == 0u16 || rem.count < st.count {
+                play_sfx(mut g, "entity.item.pickup", 0.45f32)
+            }
+            if rem.item == 0u16 {
+                let _ = vec_remove_item_ent(mut g, i)
+                continue
+            } else {
+                g.items[i].stack = rem
+            }
+        }
+        i = i + 1u64
+    }
+}
+
+fn player_vitals(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    // food / saturation drain from exhaustion
+    if g.exhaustion >= 4.0f32 {
+        g.exhaustion = g.exhaustion - 4.0f32
+        if g.saturation > 0.0f32 {
+            g.saturation = g.saturation - 1.0f32
+            if g.saturation < 0.0f32 { g.saturation = 0.0f32 }
+        } else if g.food > 0.0f32 {
+            g.food = g.food - 1.0f32
+        }
+    }
+    // natural regeneration
+    if g.food >= 18.0f32 && g.health < g.max_health && g.health > 0.0f32 {
+        g.regen_t = g.regen_t + dt
+        if g.regen_t >= 3.5f32 {
+            g.regen_t = 0.0f32
+            g.health = g.health + 1.0f32
+            if g.health > g.max_health { g.health = g.max_health }
+            g.exhaustion = g.exhaustion + 2.5f32
+        }
+    } else {
+        g.regen_t = 0.0f32
+    }
+    // starvation (normal difficulty: never kills, stops at 1 health)
+    if g.food <= 0.0f32 {
+        g.starve_t = g.starve_t + dt
+        if g.starve_t >= 3.0f32 {
+            g.starve_t = 0.0f32
+            if g.health > 1.0f32 {
+                g.health = g.health - 1.0f32
+                play_sfx(mut g, "entity.player.hurt", 0.5f32)
+            }
+        }
+    } else {
+        g.starve_t = 0.0f32
+    }
+    // breath
+    if g.head_in_water {
+        g.air = g.air - dt
+        if g.air <= 0.0f32 {
+            g.air = 0.0f32
+            g.drown_t = g.drown_t + dt
+            if g.drown_t >= 1.0f32 {
+                g.drown_t = 0.0f32
+                player_damage(mut g, 2.0f32, "drowned", 0.0f32, 0.0f32)
+            }
+        }
+    } else {
+        g.air = g.air + dt * 5.0f32
+        if g.air > 15.0f32 { g.air = 15.0f32 }
+        g.drown_t = 0.0f32
+    }
+}

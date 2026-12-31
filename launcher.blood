@@ -1,0 +1,511 @@
+// launcher.blood - BloodHorizon launcher: world picker + game status, starts bin\bloodhorizon.exe.
+// Lives in its own namespace so it is a second program (`bloodhorizon.launcher.main`).
+namespace bloodhorizon.launcher
+
+struct Launcher {
+    gfx: bloodhorizon.Gfx
+    reg: bloodhorizon.Registry
+    root: str
+    game_exe: str
+    saves_dir: str
+    game_ok: bool
+    worlds: Vec<str>
+    disps: Vec<str>
+    sel: i32
+    scroll: i32
+    mx: f32
+    my: f32
+    click: bool
+    lmb_prev: bool
+    up_prev: bool
+    down_prev: bool
+    enter_prev: bool
+    esc_prev: bool
+    quit: bool
+    act: i32
+    act_world: str
+    msg: str
+    msg_until: u64
+    frame: u64
+    auto: bool
+    auto_frames: i64
+    auto_shot: str
+    auto_launch: str
+}
+
+const ACT_NONE: i32 = 0
+const ACT_PLAY: i32 = 1
+const ACT_TITLE: i32 = 2
+const ACT_REFRESH: i32 = 3
+const ACT_SAVES: i32 = 4
+const ACT_QUIT: i32 = 5
+
+// ---------------------------------------------------------------- paths / setup
+
+fn exe_dir() -> str needs { bloodhorizon.Kernel32 } {
+    let buf = Vec.filled<u8>(1024u64, 0u8)
+    let sl = buf.slice_mut(0u64, 1024u64)
+    let n = bloodhorizon.Kernel32.get_module_file_name_a(0u64, mut sl, 1024u32)
+    let count = n.to_u64()
+    if count == 0u64 || count > 1024u64 { return ".".clone() }
+    let cut: u64 = 0u64
+    let found = false
+    let i: u64 = 0u64
+    while i < count {
+        let c = sl[i]
+        if c == 92u8 || c == 47u8 { cut = i; found = true }
+        i = i + 1u64
+    }
+    if !found || cut == 0u64 { return ".".clone() }
+    let b = std.bytes.Bytes.with_capacity(cut)
+    let j: u64 = 0u64
+    while j < cut {
+        b.push_byte(sl[j])
+        j = j + 1u64
+    }
+    b.to_str() ?? ".".clone()
+}
+
+fn parent_path(p: str) -> str {
+    let b: [u8] = p
+    let cut: u64 = 0u64
+    let found = false
+    let i: u64 = 0u64
+    while i < b.len() {
+        if b[i] == 92u8 || b[i] == 47u8 { cut = i; found = true }
+        i = i + 1u64
+    }
+    if found && cut > 0u64 { p[0u64..cut].clone() } else { p.clone() }
+}
+
+fn win_path(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    let src: [u8] = s
+    let i: u64 = 0u64
+    while i < src.len() {
+        if src[i] == 47u8 { b.push_byte(92u8) } else { b.push_byte(src[i]) }
+        i = i + 1u64
+    }
+    b.to_str() ?? s.clone()
+}
+
+/// Finds the project root: --root wins; otherwise the exe's folder, or its parent when the exe lives in bin\.
+fn detect_root(arg_root: str) -> str needs { bloodhorizon.Kernel32, std.sys.Fs } {
+    if arg_root.len() > 0u64 { return arg_root.clone() }
+    let ed = exe_dir()
+    let par = parent_path(ed)
+    if bloodhorizon.file_exists("${par}/assets/vanilla/ui.tsv") { return par }
+    if bloodhorizon.file_exists("${ed}/assets/vanilla/ui.tsv") { return ed }
+    if bloodhorizon.file_exists("${par}/tools/build_assets.mjs") || bloodhorizon.file_exists("${par}/bin/bloodhorizon.exe") || bloodhorizon.file_exists("${par}/bc.ps1") { return par }
+    ed
+}
+
+fn assets_present(root: str) -> bool needs { std.sys.Fs } {
+    bloodhorizon.file_exists("${root}/assets/vanilla/ui.tsv") && bloodhorizon.file_exists("${root}/assets/vanilla/atlas.rgba") && bloodhorizon.file_exists("${root}/assets/vanilla/ui/font/ascii.rgba")
+}
+
+fn show_error(text: str, caption: str) needs { bloodhorizon.User32, std.mem.Arena } {
+    provide { std.mem.Arena } {
+        let t = bloodhorizon.cstr_from(text)
+        let c = bloodhorizon.cstr_from(caption)
+        let _ = bloodhorizon.User32.message_box_a(0u64, t, c, 0x10u32)
+    }
+}
+
+fn refresh(mut l: Launcher) needs { std.sys.Fs } {
+    let wl = bloodhorizon.worlds_list(l.root)
+    l.worlds = wl.0
+    l.disps = wl.1
+    let n = l.worlds.len().to_i32()
+    if l.sel >= n { l.sel = n - 1i32 }
+    if l.sel < 0i32 { l.sel = 0i32 }
+    keep_visible(mut l)
+}
+
+fn keep_visible(mut l: Launcher) {
+    let n = l.worlds.len().to_i32()
+    let maxs = if n > 5i32 { n - 5i32 } else { 0i32 }
+    if l.sel < l.scroll { l.scroll = l.sel }
+    if l.sel >= l.scroll + 5i32 { l.scroll = l.sel - 4i32 }
+    if l.scroll > maxs { l.scroll = maxs }
+    if l.scroll < 0i32 { l.scroll = 0i32 }
+}
+
+fn launcher_new(move reg: bloodhorizon.Registry, move gfx: bloodhorizon.Gfx, root: str) -> Launcher needs { std.sys.Fs } {
+    let game_exe = "${root}/bin/bloodhorizon.exe"
+    let saves_dir = "${root}/saves"
+    let _ = bloodhorizon.mkdirs(saves_dir)
+    let l = Launcher {
+        gfx, reg, root: root.clone(), game_exe, saves_dir,
+        game_ok: bloodhorizon.file_exists(game_exe),
+        worlds: Vec.new<str>(), disps: Vec.new<str>(),
+        sel: 0i32, scroll: 0i32,
+        mx: 0.0f32, my: 0.0f32,
+        click: false, lmb_prev: false,
+        up_prev: false, down_prev: false, enter_prev: false, esc_prev: false,
+        quit: false, act: ACT_NONE, act_world: "",
+        msg: "", msg_until: 0u64, frame: 0u64,
+        auto: false, auto_frames: 0i64, auto_shot: "", auto_launch: "",
+    }
+    refresh(mut l)
+    l
+}
+
+// ---------------------------------------------------------------- actions
+
+fn launch(mut l: Launcher, world: str) needs { bloodhorizon.Shell32, std.mem.Arena, bloodhorizon.Kernel32 } {
+    if !l.game_ok {
+        l.msg = "bin/bloodhorizon.exe not found".clone()
+        l.msg_until = bloodhorizon.now_ms() + 5000u64
+        return
+    }
+    let root_w = win_path(l.root)
+    let exe_w = win_path(l.game_exe)
+    let world_arg = if world.len() > 0u64 { " --world \"${world}\"" } else { "" }
+    let params = "--root \"${root_w}\"${world_arg}"
+    let res = provide { std.mem.Arena } {
+        let op = bloodhorizon.cstr_from("open")
+        let file = bloodhorizon.cstr_from(exe_w)
+        let p = bloodhorizon.cstr_from(params)
+        let dir = bloodhorizon.cstr_from(root_w)
+        bloodhorizon.Shell32.shell_execute_a(l.gfx.hwnd, op, file, p, dir, 1i32)
+    }
+    if res > 32u64 {
+        l.quit = true
+    } else {
+        l.msg = "Could not start the game (error ${res})".clone()
+        l.msg_until = bloodhorizon.now_ms() + 6000u64
+    }
+}
+
+fn open_saves(mut l: Launcher) needs { bloodhorizon.Shell32, std.mem.Arena, bloodhorizon.Kernel32 } {
+    let dir = win_path(l.saves_dir)
+    let wd = win_path(l.root)
+    let res = provide { std.mem.Arena } {
+        let op = bloodhorizon.cstr_from("open")
+        let file = bloodhorizon.cstr_from(dir)
+        let p = bloodhorizon.cstr_from("")
+        let d = bloodhorizon.cstr_from(wd)
+        bloodhorizon.Shell32.shell_execute_a(l.gfx.hwnd, op, file, p, d, 1i32)
+    }
+    if res <= 32u64 {
+        l.msg = "Could not open the saves folder (error ${res})".clone()
+        l.msg_until = bloodhorizon.now_ms() + 5000u64
+    }
+}
+
+// ---------------------------------------------------------------- drawing helpers
+
+fn lay_px(gw: f32) -> f32 {
+    ((gw - 320.0f32) * 0.5f32).to_i32().to_f32()
+}
+
+fn lay_oy(gh: f32) -> f32 {
+    let o = ((gh - 280.0f32) * 0.5f32).to_i32().to_f32()
+    if o < 0.0f32 { 0.0f32 } else { o }
+}
+
+fn trim_text(g: bloodhorizon.Gfx, s: str, maxw: f32) -> str {
+    if bloodhorizon.gfx_text_width(g, s, 1.0f32) <= maxw { return s.clone() }
+    let b: [u8] = s
+    let mut_end = b.len()
+    while mut_end > 1u64 {
+        mut_end = mut_end - 1u64
+        while mut_end > 0u64 && (b[mut_end] & 0xC0u8) == 0x80u8 { mut_end = mut_end - 1u64 }
+        if bloodhorizon.gfx_text_width(g, s[0u64..mut_end], 1.0f32) <= maxw - 6.0f32 { break }
+    }
+    "${s[0u64..mut_end]}.."
+}
+
+fn draw_bg(mut l: Launcher) needs { bloodhorizon.OpenGL32 } {
+    let gw = l.gfx.gui_w.to_f32(); let gh = l.gfx.gui_h.to_f32()
+    bloodhorizon.gfx_rect(l.gfx, 0.0f32, 0.0f32, gw, gh, 0.12f32, 0.09f32, 0.07f32, 1.0f32)
+    let s = 32.0f32
+    let nx = (gw / s).to_i32() + 1i32
+    let ny = (gh / s).to_i32() + 1i32
+    let dirt_tile = l.reg.atlas.lookup("block/dirt") ?? 411u16
+    let j: i32 = 0i32
+    while j < ny {
+        let i: i32 = 0i32
+        while i < nx {
+            let k = if ((i + j) % 2i32) == 0i32 { 0.30f32 } else { 0.26f32 }
+            bloodhorizon.gfx_draw_atlas(l.gfx, dirt_tile, i.to_f32() * s, j.to_f32() * s, s, s, k, k * 0.92f32, k * 0.84f32, 1.0f32)
+            i = i + 1i32
+        }
+        j = j + 1i32
+    }
+    bloodhorizon.gfx_rect(l.gfx, 0.0f32, 0.0f32, gw, gh, 0.0f32, 0.0f32, 0.0f32, 0.30f32)
+}
+
+fn draw_frame(g: bloodhorizon.Gfx, x: f32, y: f32, w: f32, h: f32) needs { bloodhorizon.OpenGL32 } {
+    bloodhorizon.gfx_rect(g, x, y, w, h, 0.0f32, 0.0f32, 0.0f32, 0.55f32)
+    bloodhorizon.gfx_rect(g, x, y, w, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.22f32)
+    bloodhorizon.gfx_rect(g, x, y + h - 1.0f32, w, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.22f32)
+    bloodhorizon.gfx_rect(g, x, y, 1.0f32, h, 1.0f32, 1.0f32, 1.0f32, 0.22f32)
+    bloodhorizon.gfx_rect(g, x + w - 1.0f32, y, 1.0f32, h, 1.0f32, 1.0f32, 1.0f32, 0.22f32)
+}
+
+fn nine(mut gfx: bloodhorizon.Gfx, reg: bloodhorizon.Registry, key: str, x: f32, y: f32, w: f32, h: f32) needs { bloodhorizon.OpenGL32 } {
+    if w < 12.0f32 {
+        bloodhorizon.gfx_draw_ui_part_s(gfx, reg, key, x, y, w, h, 0.0f32, 0.0f32, 200.0f32, 20.0f32)
+        return
+    }
+    bloodhorizon.gfx_draw_ui_part_s(gfx, reg, key, x, y, 4.0f32, h, 0.0f32, 0.0f32, 4.0f32, 20.0f32)
+    bloodhorizon.gfx_draw_ui_part_s(gfx, reg, key, x + 4.0f32, y, w - 8.0f32, h, 4.0f32, 0.0f32, 192.0f32, 20.0f32)
+    bloodhorizon.gfx_draw_ui_part_s(gfx, reg, key, x + w - 4.0f32, y, 4.0f32, h, 196.0f32, 0.0f32, 4.0f32, 20.0f32)
+}
+
+fn button(mut gfx: bloodhorizon.Gfx, reg: bloodhorizon.Registry, mx: f32, my: f32, x: f32, y: f32, w: f32, h: f32, label: str, enabled: bool) -> bool needs { bloodhorizon.OpenGL32 } {
+    let hov = enabled && mx >= x && mx < x + w && my >= y && my < y + h
+    let key = if !enabled { "button_disabled" } else if hov { "button_highlighted" } else { "button" }
+    nine(mut gfx, reg, key, x, y, w, h)
+    let tc: f32 = if !enabled { 0.6f32 } else { 1.0f32 }
+    bloodhorizon.gfx_text_centered(mut gfx, x + w * 0.5f32, y + (h - 8.0f32) * 0.5f32, label, 1.0f32, tc, tc, tc, 1.0f32, true)
+    hov
+}
+
+// ---------------------------------------------------------------- draw
+
+fn draw(mut l: Launcher) needs { bloodhorizon.OpenGL32, std.sys.Fs, bloodhorizon.Kernel32 } {
+    let gw = l.gfx.gui_w.to_f32()
+    let gh = l.gfx.gui_h.to_f32()
+    let oy = lay_oy(gh)
+    let px = lay_px(gw)
+    draw_bg(mut l)
+
+    // logo + subtitle
+    let lw = 256.0f32; let lh = 64.0f32
+    let lx = ((gw - lw) * 0.5f32).to_i32().to_f32()
+    bloodhorizon.gfx_draw_ui_part_s(l.gfx, l.reg, "title/minecraft", lx, oy + 6.0f32, lw, lh, 0.0f32, 0.0f32, 1024.0f32, 256.0f32)
+    bloodhorizon.gfx_text_centered(mut l.gfx, gw * 0.5f32, oy + 72.0f32, "Minecraft 26.3 rebuilt in Blood", 1.0f32, 0.86f32, 0.86f32, 0.86f32, 1.0f32, true)
+
+    // worlds panel
+    let py = oy + 86.0f32
+    let pw = 320.0f32
+    let ph = 112.0f32
+    draw_frame(l.gfx, px, py, pw, ph)
+    let rx = px + 6.0f32
+    let rw = 294.0f32
+    let ry0 = py + 4.0f32
+    let rh = 20.0f32
+    let n = l.worlds.len().to_i32()
+    if n == 0i32 {
+        bloodhorizon.gfx_text_centered(mut l.gfx, px + pw * 0.5f32, py + 40.0f32, "No worlds yet", 1.0f32, 0.9f32, 0.9f32, 0.9f32, 1.0f32, true)
+        bloodhorizon.gfx_text_centered(mut l.gfx, px + pw * 0.5f32, py + 56.0f32, "Use Title Screen to create or import a world.", 1.0f32, 0.62f32, 0.62f32, 0.62f32, 1.0f32, true)
+    } else {
+        let i: i32 = 0i32
+        while i < 5i32 {
+            let idx = l.scroll + i
+            if idx < n {
+                let ry = ry0 + i.to_f32() * rh
+                let selected = idx == l.sel
+                if selected {
+                    bloodhorizon.gfx_rect(l.gfx, rx - 2.0f32, ry, rw + 4.0f32, rh - 2.0f32, 1.0f32, 1.0f32, 1.0f32, 0.16f32)
+                }
+                let disp = trim_text(l.gfx, l.disps[idx.to_u64()], rw - 100.0f32)
+                let folder = l.worlds[idx.to_u64()]
+                let imp = bloodhorizon.file_exists("${l.root}/saves/${folder}/mcchunks.bin")
+                let tag = if imp { "${folder} [mc]" } else { folder.clone() }
+                let right = trim_text(l.gfx, tag, 92.0f32)
+                if selected {
+                    bloodhorizon.gfx_text(mut l.gfx, rx + 3.0f32, ry + 6.0f32, disp, 1.0f32, 1.0f32, 0.86f32, 0.35f32, 1.0f32, true)
+                } else {
+                    bloodhorizon.gfx_text(mut l.gfx, rx + 3.0f32, ry + 6.0f32, disp, 1.0f32, 0.94f32, 0.94f32, 0.94f32, 1.0f32, true)
+                }
+                bloodhorizon.gfx_text_right(mut l.gfx, rx + rw - 2.0f32, ry + 6.0f32, right, 1.0f32, 0.58f32, 0.58f32, 0.58f32, 1.0f32, true)
+            }
+            i = i + 1i32
+        }
+        // click a row to select it
+        if l.click && l.mx >= rx - 2.0f32 && l.mx < rx + rw + 2.0f32 && l.my >= ry0 && l.my < ry0 + 5.0f32 * rh {
+            let rel = ((l.my - ry0) / rh).to_i32()
+            let idx = l.scroll + rel
+            if idx >= 0i32 && idx < n { l.sel = idx }
+        }
+        // scrollbar for 6+ worlds
+        if n > 5i32 {
+            let tx = px + pw - 13.0f32
+            let tw = 5.0f32
+            let ty = ry0
+            let th = 5.0f32 * rh - 2.0f32
+            bloodhorizon.gfx_rect(l.gfx, tx, ty, tw, th, 0.0f32, 0.0f32, 0.0f32, 0.55f32)
+            let maxs = (n - 5i32).to_f32()
+            let th_raw = th * (5.0f32 / n.to_f32())
+            let thh = if th_raw < 12.0f32 { 12.0f32 } else { th_raw }
+            let tpos = (th - thh) * (l.scroll.to_f32() / maxs)
+            bloodhorizon.gfx_rect(l.gfx, tx, ty + tpos, tw, thh, 0.70f32, 0.70f32, 0.70f32, 0.9f32)
+            if l.click && l.mx >= tx - 2.0f32 && l.mx < tx + tw + 2.0f32 && l.my >= ty && l.my < ty + th {
+                let np = if l.my < ty + tpos { l.scroll - 5i32 } else if l.my > ty + tpos + thh { l.scroll + 5i32 } else { l.scroll }
+                l.scroll = bloodhorizon.clamp_i32(np, 0i32, n - 5i32)
+                if l.sel < l.scroll { l.sel = l.scroll }
+                if l.sel > l.scroll + 4i32 { l.sel = l.scroll + 4i32 }
+            }
+        }
+    }
+
+    // buttons
+    let by1 = oy + 204.0f32
+    let by2 = oy + 229.0f32
+    let play_ok = l.game_ok && n > 0i32
+    let hov_play = button(mut l.gfx, l.reg, l.mx, l.my, px, by1, 155.0f32, 20.0f32, "Play Selected", play_ok)
+    if hov_play && l.click && play_ok {
+        l.act = ACT_PLAY
+        l.act_world = l.worlds[l.sel.to_u64()].clone()
+    }
+    let hov_title = button(mut l.gfx, l.reg, l.mx, l.my, px + 165.0f32, by1, 155.0f32, 20.0f32, "Title Screen", l.game_ok)
+    if hov_title && l.click && l.game_ok { l.act = ACT_TITLE }
+    let hov_ref = button(mut l.gfx, l.reg, l.mx, l.my, px, by2, 100.0f32, 20.0f32, "Refresh", true)
+    if hov_ref && l.click { l.act = ACT_REFRESH }
+    let hov_sav = button(mut l.gfx, l.reg, l.mx, l.my, px + 110.0f32, by2, 100.0f32, 20.0f32, "Saves Folder", true)
+    if hov_sav && l.click { l.act = ACT_SAVES }
+    let hov_quit = button(mut l.gfx, l.reg, l.mx, l.my, px + 220.0f32, by2, 100.0f32, 20.0f32, "Quit", true)
+    if hov_quit && l.click { l.act = ACT_QUIT }
+
+    // status + hint
+    let sy = oy + 257.0f32
+    let now = bloodhorizon.now_ms()
+    if now < l.msg_until {
+        bloodhorizon.gfx_text_centered(mut l.gfx, gw * 0.5f32, sy, l.msg, 1.0f32, 1.0f32, 0.9f32, 0.45f32, 1.0f32, true)
+    } else if !l.game_ok {
+        bloodhorizon.gfx_text_centered(mut l.gfx, gw * 0.5f32, sy, "bin/bloodhorizon.exe not found - run ./bc.ps1 build-exe", 1.0f32, 1.0f32, 0.45f32, 0.4f32, 1.0f32, true)
+    } else {
+        let wl = if n == 1i32 { "world" } else { "worlds" }
+        bloodhorizon.gfx_text_centered(mut l.gfx, gw * 0.5f32, sy, "Ready - ${n} ${wl} in saves/", 1.0f32, 0.55f32, 0.9f32, 0.55f32, 1.0f32, true)
+    }
+    bloodhorizon.gfx_text_centered(mut l.gfx, gw * 0.5f32, oy + 272.0f32, "Title Screen -> Create World or Import a Minecraft save", 1.0f32, 0.6f32, 0.6f32, 0.6f32, 1.0f32, true)
+}
+
+// ---------------------------------------------------------------- loop
+
+fn run_launcher(mut l: Launcher) needs { bloodhorizon.User32, bloodhorizon.Gdi32, bloodhorizon.OpenGL32, bloodhorizon.Kernel32, bloodhorizon.Shell32, std.sys.Fs, std.sys.Stdio, std.mem.Arena } {
+    while !l.quit {
+        let fstart = bloodhorizon.now_ms()
+        // message pump: close on WM_CLOSE / WM_DESTROY
+        let msg = bloodhorizon.msg_new()
+        while bloodhorizon.User32.peek_message(mut msg, l.gfx.hwnd, 0u32, 0u32, 1u32) != 0i32 {
+            if msg.message == 16u32 || msg.message == 2u32 { l.quit = true }
+            let _ = bloodhorizon.User32.translate_message(msg)
+            let _ = bloodhorizon.User32.dispatch_message(msg)
+        }
+        if l.quit { break }
+
+        let focused = bloodhorizon.win_focused(l.gfx.hwnd)
+        let pt0 = bloodhorizon.pt_new(0i32, 0i32)
+        let _ = bloodhorizon.User32.get_cursor_pos(mut pt0)
+        let cp0 = bloodhorizon.pt_new(pt0.x, pt0.y)
+        let _ = bloodhorizon.User32.screen_to_client(l.gfx.hwnd, mut cp0)
+        let gs = l.gfx.gui_scale.to_f32()
+        l.mx = cp0.x.to_f32() / gs
+        l.my = cp0.y.to_f32() / gs
+        let lmb = focused && bloodhorizon.key_down(bloodhorizon.VK_LBUTTON)
+        l.click = lmb && !l.lmb_prev
+        l.lmb_prev = lmb
+
+        let n = l.worlds.len().to_i32()
+        let up = focused && bloodhorizon.key_down(bloodhorizon.VK_UP)
+        if up && !l.up_prev {
+            if l.sel > 0i32 { l.sel = l.sel - 1i32; keep_visible(mut l) }
+        }
+        l.up_prev = up
+        let down = focused && bloodhorizon.key_down(bloodhorizon.VK_DOWN)
+        if down && !l.down_prev {
+            if l.sel + 1i32 < n { l.sel = l.sel + 1i32; keep_visible(mut l) }
+        }
+        l.down_prev = down
+        let enter = focused && bloodhorizon.key_down(bloodhorizon.VK_RETURN)
+        if enter && !l.enter_prev && l.game_ok {
+            if n > 0i32 && l.sel >= 0i32 && l.sel < n {
+                l.act = ACT_PLAY
+                l.act_world = l.worlds[l.sel.to_u64()].clone()
+            } else {
+                l.act = ACT_TITLE
+            }
+        }
+        l.enter_prev = enter
+        let esc = focused && bloodhorizon.key_down(bloodhorizon.VK_ESCAPE)
+        if esc && !l.esc_prev { l.act = ACT_QUIT }
+        l.esc_prev = esc
+
+        // self-test hook: --auto-launch <world|-> fires the same action as Enter after a few frames
+        if l.auto_launch.len() > 0u64 && l.frame == 6u64 {
+            if l.auto_launch == "-" { l.act = ACT_TITLE } else { l.act = ACT_PLAY; l.act_world = l.auto_launch.clone() }
+            l.auto_launch = "".clone()
+        }
+
+        bloodhorizon.gfx_begin_ui(mut l.gfx)
+        draw(mut l)
+        l.frame = l.frame + 1u64
+        if l.auto_shot.len() > 0u64 && l.auto_frames > 0i64 && l.frame >= l.auto_frames.to_u64() {
+            let _ = bloodhorizon.gfx_screenshot(l.gfx, l.auto_shot.clone())
+            l.quit = true
+        }
+        bloodhorizon.gfx_present(l.gfx)
+
+        if l.act == ACT_PLAY {
+            if l.act_world.len() > 0u64 { launch(mut l, l.act_world.clone()) }
+        } else if l.act == ACT_TITLE {
+            launch(mut l, "")
+        } else if l.act == ACT_REFRESH {
+            refresh(mut l)
+        } else if l.act == ACT_SAVES {
+            open_saves(mut l)
+        } else if l.act == ACT_QUIT {
+            l.quit = true
+        }
+        l.act = ACT_NONE
+
+        if l.auto && l.auto_frames > 0i64 && l.frame >= l.auto_frames.to_u64() { l.quit = true }
+
+        let ft = bloodhorizon.now_ms() - fstart
+        if ft < 16u64 { bloodhorizon.Kernel32.sleep((16u64 - ft).to_u32()) }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let args = provide { std.sys.Host } { std.os.args() }
+    let arg_root = ""
+    let shot = ""
+    let auto_launch = ""
+    let frames: i64 = 0i64
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--root" && i + 1u64 < args.len() {
+            arg_root = args[i + 1u64].clone()
+            i = i + 2u64
+        } else if a == "--shot" && i + 1u64 < args.len() {
+            shot = args[i + 1u64].clone()
+            i = i + 2u64
+        } else if a == "--frames" && i + 1u64 < args.len() {
+            frames = std.num.parse_i64(args[i + 1u64]) ?? 0i64
+            i = i + 2u64
+        } else if a == "--auto-launch" && i + 1u64 < args.len() {
+            auto_launch = args[i + 1u64].clone()
+            i = i + 2u64
+        } else {
+            i = i + 1u64
+        }
+    }
+    provide { std.mem.Arena, bloodhorizon.User32, bloodhorizon.Gdi32, bloodhorizon.OpenGL32, bloodhorizon.Kernel32, bloodhorizon.Winmm, bloodhorizon.Shell32 } {
+        let _ = bloodhorizon.User32.set_process_dpiaware()
+        let root = detect_root(arg_root.clone())
+        let base = "${root}/assets/vanilla"
+        if !assets_present(root) {
+            show_error("BloodHorizon assets were not found.\n\nExpected:\n${root}/assets/vanilla\n\nThe repository does not include Minecraft assets. Run the asset pipeline first (see README.md):\n  node tools/build_assets.mjs\n\nThen start the launcher again.", "BloodHorizon Launcher")
+        } else {
+            let reg = bloodhorizon.registry_load(base)
+            let gfx = bloodhorizon.gfx_init_window(base, reg, "BloodHorizon Launcher", 920i32, 650i32)
+            if !gfx.ok {
+                show_error("Failed to create the launcher window or OpenGL context.", "BloodHorizon Launcher")
+            } else {
+                let l = launcher_new(move reg, move gfx, root.clone())
+                l.auto = shot.len() > 0u64 || frames > 0i64 || auto_launch.len() > 0u64
+                l.auto_frames = frames
+                l.auto_shot = shot.clone()
+                l.auto_launch = auto_launch.clone()
+                run_launcher(mut l)
+                bloodhorizon.gfx_shutdown(l.gfx)
+            }
+        }
+    }
+}

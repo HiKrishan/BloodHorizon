@@ -1,0 +1,72 @@
+// main.blood - entry point: argument parsing, platform setup, game loop.
+namespace bloodhorizon
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let args = provide { std.sys.Host } { std.os.args() }
+    let root = "."
+    let world = ""
+    let seed = ""
+    let auto_mode = ""
+    let shot = ""
+    let frames: i64 = 0i64
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--root" && i + 1u64 < args.len() {
+            root = args[i + 1u64].clone()
+            i = i + 2u64
+        } else if a == "--world" && i + 1u64 < args.len() {
+            world = args[i + 1u64].clone()
+            i = i + 2u64
+        } else if a == "--seed" && i + 1u64 < args.len() {
+            seed = args[i + 1u64].clone()
+            i = i + 2u64
+        } else if a == "--auto" && i + 1u64 < args.len() {
+            auto_mode = args[i + 1u64].clone()
+            i = i + 2u64
+        } else if a == "--shot" && i + 1u64 < args.len() {
+            shot = args[i + 1u64].clone()
+            i = i + 2u64
+        } else if a == "--frames" && i + 1u64 < args.len() {
+            frames = std.num.parse_i64(args[i + 1u64]) ?? 0i64
+            i = i + 2u64
+        } else {
+            i = i + 1u64
+        }
+    }
+    let base = "${root}/assets/vanilla"
+    let cache_dir = "${root}/saves/cache"
+    provide { std.mem.Arena, User32, Gdi32, OpenGL32, Kernel32, Winmm } {
+        let _ = mkdirs(cache_dir)
+        let reg = registry_load(base)
+        let audio = audio_new(base, cache_dir)
+        let gfx = gfx_init(base, reg)
+        if !gfx.ok {
+            std.sys.Stdio.write_out("bloodhorizon: failed to create the game window or OpenGL context\n")?
+        } else {
+            let g = game_new(move reg, move gfx, move audio, root.clone())
+            settings_load(mut g)
+            apply_gui_scale(mut g)
+            let vm = g.set_master.to_u8()
+            let vmu = g.set_music.to_u8()
+            let vs = g.set_sfx.to_u8()
+            audio_set_volumes(mut g.audio, vm, vmu, vs, 0u64)
+            g.auto = auto_mode.len() > 0u64 || frames > 0i64
+            g.auto_mode = auto_mode.clone()
+            g.auto_limit = frames
+            g.auto_shot = shot.clone()
+            if seed.len() > 0u64 { g.text_seed = seed.clone() }
+            if world.len() > 0u64 {
+                g.auto_warp = true
+                if world_exists(root, world) && load_world(mut g, world) {
+                    begin_loading(mut g)
+                } else if create_world(mut g, world, seed.clone()) {
+                    begin_loading(mut g)
+                }
+            }
+            run_loop(mut g)
+            gfx_shutdown(g.gfx)
+            std.sys.Stdio.write_out("bloodhorizon: exited after ${g.frame} frames; last message: ${g.msg_text}\n")?
+        }
+    }
+}

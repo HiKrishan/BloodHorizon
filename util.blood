@@ -1,0 +1,224 @@
+// util.blood - small pure helpers shared across BloodHorizon.
+namespace bloodhorizon
+
+pub fn read_text_opt(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+pub fn read_text_owned(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+pub fn read_bytes_opt(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    std.sys.Fs.read(path) ?? Vec.new<u8>()
+}
+
+pub fn write_text(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let data = std.bytes.of_str(text)
+    try { std.sys.Fs.write(path, data)?; true } catch { _ => false }
+}
+
+pub fn write_bytes(path: str, data: Vec<u8>) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.write(path, data)?; true } catch { _ => false }
+}
+
+pub fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+pub fn mkdirs(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.make_dir_all(path)?; true } catch { _ => false }
+}
+
+@overflow(wrap)
+pub fn hash_str(s: str) -> u64 {
+    let h: i32 = 0i32
+    let b: [u8] = s
+    let n = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        h = h * 31i32 + b[i].to_i32()
+        i = i + 1u64
+    }
+    h.to_i64().to_u64()
+}
+
+/// Parses a numeric seed if possible, otherwise uses the Java-style string hash (like Minecraft).
+pub fn seed_from_str(s: str) -> u64 {
+    let t = s.trim()
+    if t.len() == 0u64 { return 0u64 }
+    let neg = t.starts_with("-")
+    let body = if neg { t[1..t.len()] } else { t }
+    let b: [u8] = body
+    let all_digits = b.len() > 0u64
+    let ok = true
+    let i: u64 = 0u64
+    while i < b.len() {
+        let c = b[i]
+        if c < 48u8 || c > 57u8 { ok = false }
+        i = i + 1u64
+    }
+    if all_digits && ok {
+        let v = std.num.parse_i64(t) ?? 0i64
+        return v.to_u64()
+    }
+    hash_str(t)
+}
+
+pub fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn clamp_i32(x: i32, lo: i32, hi: i32) -> i32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn floor_i32(x: f32) -> i32 {
+    let i = x.to_i32()
+    let fi = i.to_f32()
+    if fi > x { i - 1i32 } else { i }
+}
+
+pub fn floor_div(a: i32, b: i32) -> i32 {
+    let q = a / b
+    let r = a % b
+    if r != 0i32 && ((r < 0i32) != (b < 0i32)) { q - 1i32 } else { q }
+}
+
+pub fn fmod_pos(x: f32, m: f32) -> f32 {
+    let r = x - floor_f32(x / m) * m
+    if r < 0.0f32 { r + m } else { r }
+}
+
+pub fn floor_f32(x: f32) -> f32 {
+    floor_i32(x).to_f32()
+}
+
+/// Formats a floating value with a fixed number of decimals.
+pub fn fmt_f64(v: f64, decimals: u64) -> str {
+    let neg = v < 0.0
+    let a = if neg { -v } else { v }
+    let scale: f64 = 1.0
+    let k: u64 = 0u64
+    while k < decimals { scale = scale * 10.0; k = k + 1u64 }
+    let rounded = (a * scale + 0.5).to_i64()
+    let int_part = rounded / scale.to_i64()
+    let frac_part = rounded % scale.to_i64()
+    let b = std.bytes.Bytes.new()
+    if neg { b.push_str("-") }
+    b.push_str(std.text.show(int_part))
+    if decimals > 0u64 {
+        b.push_str(".")
+        let fs = std.text.show(frac_part)
+        let pad: u64 = decimals - fs.len()
+        let p: u64 = 0u64
+        while p < pad { b.push_str("0"); p = p + 1u64 }
+        b.push_str(fs)
+    }
+    b.to_str() ?? ""
+}
+
+pub fn fmt_f32_2(v: f32) -> str {
+    fmt_f64(v.to_f64(), 2u64)
+}
+
+pub fn fmt_f32_1(v: f32) -> str {
+    fmt_f64(v.to_f64(), 1u64)
+}
+
+/// Formats seconds as M:SS
+pub fn fmt_mmss(total: u64) -> str {
+    let m = total / 60u64
+    let s = total % 60u64
+    if s < 10u64 { "${m}:0${s}" } else { "${m}:${s}" }
+}
+
+pub fn cat3(a: str, b: str, c: str) -> str {
+    "${a}${b}${c}"
+}
+
+pub fn lower_ascii(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    let src: [u8] = s
+    let i: u64 = 0u64
+    while i < src.len() {
+        let c = src[i]
+        if c >= 65u8 && c <= 90u8 { b.push_byte(c + 32u8) } else { b.push_byte(c) }
+        i = i + 1u64
+    }
+    b.to_str() ?? ""
+}
+
+// ---------------------------------------------------------------- RNG
+
+@derive(Copy) pub struct Rng { pub s: u64 }
+
+/// Removes element i by swapping in the last one; returns false if i is out of range.
+pub fn vec_swap_remove<T>(mut v: Vec<T>, i: u64) -> bool {
+    try { v.swap_remove(i)?; true } catch { _ => false }
+}
+
+pub fn rng_new(seed: u64) -> Rng {
+    Rng { s: seed ^ 0x5DEECE66Du64 }
+}
+
+@overflow(wrap)
+pub fn rng_next(mut r: Rng) -> u64 {
+    r.s = r.s + 0x9E3779B97F4A7C15u64
+    let z = r.s
+    z = (z ^ (z >> 30u64)) * 0xBF58476D1CE4E5B9u64
+    z = (z ^ (z >> 27u64)) * 0x94D049BB133111EBu64
+    z ^ (z >> 31u64)
+}
+
+/// Uniform float in [0, 1)
+@overflow(wrap)
+pub fn rng_f32(mut r: Rng) -> f32 {
+    let v = rng_next(mut r) >> 40u64
+    v.to_f32() * (1.0f32 / 16777216.0f32)
+}
+
+/// Uniform integer in [0, n)
+@overflow(wrap)
+pub fn rng_below(mut r: Rng, n: u64) -> u64 {
+    if n == 0u64 { return 0u64 }
+    let v = rng_next(mut r)
+    (v >> 11u64) % n
+}
+
+/// Uniform float in [lo, hi)
+pub fn rng_range(mut r: Rng, lo: f32, hi: f32) -> f32 {
+    lo + rng_f32(mut r) * (hi - lo)
+}
+
+pub fn rng_chance(mut r: Rng, p: f32) -> bool {
+    rng_f32(mut r) < p
+}
+
+@overflow(wrap)
+pub fn hash_u64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30u64)) * 0xBF58476D1CE4E5B9u64
+    x = (x ^ (x >> 27u64)) * 0x94D049BB133111EBu64
+    x ^ (x >> 31u64)
+}
+
+@overflow(wrap)
+pub fn hash2d(x: i32, z: i32, seed: u64) -> u64 {
+    let h = seed ^ (x.to_i64().to_u64() * 0x9E3779B97F4A7C15u64) ^ (z.to_i64().to_u64() * 0xC2B2AE3D27D4EB4Fu64)
+    hash_u64(mut h)
+}
+
+@overflow(wrap)
+pub fn hash3d(x: i32, y: i32, z: i32, seed: u64) -> u64 {
+    let h = seed ^ (x.to_i64().to_u64() * 0x9E3779B97F4A7C15u64) ^ (y.to_i64().to_u64() * 0x165667B19E3779F9u64) ^ (z.to_i64().to_u64() * 0xC2B2AE3D27D4EB4Fu64)
+    hash_u64(mut h)
+}
+
+/// Builds an ASCII C string from a heap str (NUL terminated), using an arena.
+pub fn cstr_from(s: str) -> std.ffi.CStr needs { std.mem.Arena } {
+    std.ffi.CStr.from_str(s) ?? c""
+}

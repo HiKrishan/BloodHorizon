@@ -1,0 +1,542 @@
+// gfx.blood - Win32 window, OpenGL 1.1 context, textures, 2D UI painting, text, mesh drawing.
+namespace bloodhorizon
+
+pub struct Mesh {
+    pub pos: Vec<f32>
+    pub uv: Vec<f32>
+    pub col: Vec<u8>
+    pub count: i32
+}
+
+pub fn mesh_new() -> Mesh {
+    Mesh { pos: Vec.new<f32>(), uv: Vec.new<f32>(), col: Vec.new<u8>(), count: 0i32 }
+}
+
+pub struct Gfx {
+    pub ok: bool
+    pub hwnd: u64
+    pub hdc: u64
+    pub hglrc: u64
+    pub w: i32
+    pub h: i32
+    pub gui_scale: i32
+    pub gui_w: i32
+    pub gui_h: i32
+    pub atlas_tex: u32
+    pub font_tex: u32
+    pub font_adv: Vec<u8>
+    pub ui_gl: Vec<u32>
+}
+
+fn make_texture(w: i32, h: i32, pixels: [u8]) -> u32 needs { OpenGL32 } {
+    let ids = Vec.filled<u32>(1u64, 0u32)
+    let sl = ids.slice_mut(0u64, 1u64)
+    OpenGL32.gl_gen_textures(1i32, mut sl)
+    let id: u32 = ids[0]
+    OpenGL32.gl_bind_texture(GL_TEXTURE_2D, id)
+    OpenGL32.gl_tex_image2d(GL_TEXTURE_2D, 0i32, GL_RGBA.to_i32(), w, h, 0i32, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
+    OpenGL32.gl_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST.to_i32())
+    OpenGL32.gl_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST.to_i32())
+    OpenGL32.gl_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP.to_i32())
+    OpenGL32.gl_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP.to_i32())
+    id
+}
+
+fn compute_font_adv(raw: [u8]) -> Vec<u8> {
+    let adv = Vec.filled<u8>(128u64, 0u8)
+    let c: u64 = 0u64
+    while c < 128u64 {
+        let col = c % 16u64
+        let row = c / 16u64
+        let maxcol: i32 = -1i32
+        let px: u64 = 0u64
+        while px < 8u64 {
+            let py: u64 = 0u64
+            while py < 8u64 {
+                let ix = ((row * 8u64 + py) * 128u64 + (col * 8u64 + px)) * 4u64 + 3u64
+                if ix < raw.len() && raw[ix] > 8u8 {
+                    if px.to_i32() > maxcol { maxcol = px.to_i32() }
+                }
+                py = py + 1u64
+            }
+            px = px + 1u64
+        }
+        if c == 32u64 {
+            adv[c] = 4u8
+        } else {
+            adv[c] = (maxcol + 2i32).to_u8()
+        }
+        c = c + 1u64
+    }
+    adv
+}
+
+pub fn gfx_auto_scale(w: i32, h: i32) -> i32 {
+    let s: i32 = 1i32
+    while s < 4i32 && w / (s + 1i32) >= 320i32 && h / (s + 1i32) >= 240i32 {
+        s = s + 1i32
+    }
+    s
+}
+
+pub fn gfx_recompute_gui(mut g: Gfx) {
+    let s = gfx_auto_scale(g.w, g.h)
+    g.gui_scale = s
+    g.gui_w = g.w / s
+    g.gui_h = g.h / s
+}
+
+pub fn gfx_init(base: str, reg: Registry) -> Gfx needs { User32, Gdi32, OpenGL32, Kernel32, std.sys.Fs, std.mem.Arena } {
+    gfx_init_window(base, reg, "BloodHorizon", 1280i32, 720i32)
+}
+
+/// Creates a window of a given title/size with the 2D UI renderer initialised.
+pub fn gfx_init_window(base: str, reg: Registry, title: str, ww: i32, wh: i32) -> Gfx needs { User32, Gdi32, OpenGL32, Kernel32, std.sys.Fs, std.mem.Arena } {
+    let sw = User32.get_system_metrics(0i32)
+    let sh = User32.get_system_metrics(1i32)
+    let wx = (sw - ww) / 2i32
+    let wy = (sh - wh) / 2i32
+    let hwnd = provide { std.mem.Arena } {
+        let cls = std.ffi.CStr.from_str("STATIC") ?? c"STATIC"
+        let title_c = std.ffi.CStr.from_str(title) ?? c"BloodHorizon"
+        User32.create_window_ex_a(0u32, cls, title_c, 0x10CF0000u32, wx, wy, ww, wh, 0u64, 0u64, 0u64, 0u64)
+    }
+    let hdc = User32.get_dc(hwnd)
+    let pfd = Pfd {
+        n_size: 40u16, n_version: 1u16, dw_flags: 0x25u32, i_pixel_type: 0u8,
+        c_color_bits: 32u8, c_red_bits: 0u8, c_red_shift: 0u8, c_green_bits: 0u8, c_green_shift: 0u8,
+        c_blue_bits: 0u8, c_blue_shift: 0u8, c_alpha_bits: 0u8, c_alpha_shift: 0u8,
+        c_accum_bits: 0u8, c_accum_red_bits: 0u8, c_accum_green_bits: 0u8, c_accum_blue_bits: 0u8,
+        c_accum_alpha_bits: 0u8, c_depth_bits: 24u8, c_stencil_bits: 8u8, c_aux_buffers: 0u8,
+        i_layer_type: 0u8, b_reserved: 0u8, dw_layer_mask: 0u32, dw_visible_mask: 0u32, dw_damage_mask: 0u32,
+    }
+    let pf = Gdi32.choose_pixel_format(hdc, pfd)
+    let _ = Gdi32.set_pixel_format(hdc, pf, pfd)
+    let hglrc = OpenGL32.wgl_create_context(hdc)
+    let cur = OpenGL32.wgl_make_current(hdc, hglrc)
+    let ok = hwnd != 0u64 && hglrc != 0u64 && cur != 0i32
+    let g = Gfx {
+        ok,
+        hwnd, hdc, hglrc,
+        w: ww, h: wh,
+        gui_scale: 2i32, gui_w: ww / 2i32, gui_h: wh / 2i32,
+        atlas_tex: 0u32, font_tex: 0u32,
+        font_adv: Vec.filled<u8>(128u64, 0u8),
+        ui_gl: Vec.new<u32>(),
+    }
+    if !ok { return g }
+    // refresh true client size
+    let rc = Rect { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 }
+    let _ = User32.get_client_rect(hwnd, mut rc)
+    if rc.right > 0i32 && rc.bottom > 0i32 {
+        g.w = rc.right
+        g.h = rc.bottom
+    }
+    gfx_recompute_gui(mut g)
+    User32.show_window(hwnd, 5i32)
+    User32.set_foreground_window(hwnd)
+    // load atlas
+    let atlas = std.sys.Fs.read("${base}/atlas.rgba") ?? Vec.new<u8>()
+    if atlas.len() >= 2048u64 * 2048u64 * 4u64 {
+        g.atlas_tex = make_texture(2048i32, 2048i32, atlas)
+    }
+    // preload all UI textures
+    let ui_n = reg.ui.len()
+    let i: u64 = 0u64
+    while i < ui_n {
+        let u = reg.ui[i]
+        let raw = std.sys.Fs.read("${base}/${u.path}") ?? Vec.new<u8>()
+        let tid = make_texture(u.w.to_i32(), u.h.to_i32(), raw)
+        g.ui_gl.push(tid)
+        if u.key == "font/ascii" {
+            g.font_tex = tid
+            g.font_adv = compute_font_adv(raw)
+        }
+        i = i + 1u64
+    }
+    // GL state defaults
+    OpenGL32.gl_enable(GL_TEXTURE_2D)
+    OpenGL32.gl_tex_envi(GL_TEXTURE_2D, GL_TEXTURE_ENV_MODE, GL_MODULATE.to_i32())
+    OpenGL32.gl_shade_model(0x1D01u32) // GL_SMOOTH
+    OpenGL32.gl_hint(GL_PERSPECTIVE_CORRECTION_HINT, GL_NICEST)
+    OpenGL32.gl_pixel_storei(0x0CF5u32, 1i32) // GL_UNPACK_ALIGNMENT
+    OpenGL32.gl_viewport(0i32, 0i32, g.w, g.h)
+    g
+}
+
+pub fn gfx_update_size(mut g: Gfx) needs { User32, OpenGL32 } {
+    let rc = Rect { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 }
+    let _ = User32.get_client_rect(g.hwnd, mut rc)
+    if rc.right > 0i32 && rc.bottom > 0i32 && (rc.right != g.w || rc.bottom != g.h) {
+        g.w = rc.right
+        g.h = rc.bottom
+        gfx_recompute_gui(mut g)
+    }
+    OpenGL32.gl_viewport(0i32, 0i32, g.w, g.h)
+}
+
+pub fn gfx_present(g: Gfx) needs { Gdi32 } {
+    let _ = Gdi32.swap_buffers(g.hdc)
+}
+
+pub fn gfx_shutdown(g: Gfx) needs { OpenGL32, User32 } {
+    if g.hglrc != 0u64 {
+        let _ = OpenGL32.wgl_make_current(g.hdc, 0u64)
+        let _ = OpenGL32.wgl_delete_context(g.hglrc)
+    }
+    if g.hwnd != 0u64 {
+        let _ = User32.destroy_window(g.hwnd)
+    }
+}
+
+// ---------------------------------------------------------------- 2D UI
+
+pub fn gfx_begin_ui(mut g: Gfx) needs { OpenGL32 } {
+    OpenGL32.gl_viewport(0i32, 0i32, g.w, g.h)
+    OpenGL32.gl_disable(GL_DEPTH_TEST)
+    OpenGL32.gl_disable(GL_CULL_FACE)
+    OpenGL32.gl_disable(GL_FOG)
+    OpenGL32.gl_disable(GL_ALPHA_TEST)
+    OpenGL32.gl_enable(GL_BLEND)
+    OpenGL32.gl_blend_func(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+    OpenGL32.gl_enable(GL_TEXTURE_2D)
+    OpenGL32.gl_tex_envi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE.to_i32())
+    OpenGL32.gl_matrix_mode(GL_PROJECTION)
+    OpenGL32.gl_load_identity()
+    OpenGL32.gl_ortho(0.0f64, g.gui_w.to_f64(), g.gui_h.to_f64(), 0.0f64, -1.0f64, 1.0f64)
+    OpenGL32.gl_matrix_mode(GL_MODELVIEW)
+    OpenGL32.gl_load_identity()
+    OpenGL32.gl_color4f(1.0f32, 1.0f32, 1.0f32, 1.0f32)
+}
+
+pub fn gfx_quad_tex(g: Gfx, tex: u32, x: f32, y: f32, w: f32, h: f32, u0: f32, v0: f32, u1: f32, v1: f32, r: f32, gg: f32, b: f32, a: f32) needs { OpenGL32 } {
+    OpenGL32.gl_bind_texture(GL_TEXTURE_2D, tex)
+    OpenGL32.gl_color4f(r, gg, b, a)
+    OpenGL32.gl_begin(GL_QUADS)
+    OpenGL32.gl_tex_coord2f(u0, v0)
+    OpenGL32.gl_vertex2f(x, y)
+    OpenGL32.gl_tex_coord2f(u0, v1)
+    OpenGL32.gl_vertex2f(x, y + h)
+    OpenGL32.gl_tex_coord2f(u1, v1)
+    OpenGL32.gl_vertex2f(x + w, y + h)
+    OpenGL32.gl_tex_coord2f(u1, v0)
+    OpenGL32.gl_vertex2f(x + w, y)
+    OpenGL32.gl_end()
+}
+
+pub fn gfx_rect(g: Gfx, x: f32, y: f32, w: f32, h: f32, r: f32, gg: f32, b: f32, a: f32) needs { OpenGL32 } {
+    OpenGL32.gl_disable(GL_TEXTURE_2D)
+    OpenGL32.gl_color4f(r, gg, b, a)
+    OpenGL32.gl_begin(GL_QUADS)
+    OpenGL32.gl_vertex2f(x, y)
+    OpenGL32.gl_vertex2f(x, y + h)
+    OpenGL32.gl_vertex2f(x + w, y + h)
+    OpenGL32.gl_vertex2f(x + w, y)
+    OpenGL32.gl_end()
+    OpenGL32.gl_enable(GL_TEXTURE_2D)
+}
+
+pub fn gfx_ui_tex(g: Gfx, reg: Registry, key: str) -> u32 {
+    if reg.ui_ids.lookup(key) is .Some(id) { g.ui_gl[id.to_u64()] } else { 0u32 }
+}
+
+pub fn gfx_draw_ui(g: Gfx, reg: Registry, key: str, x: f32, y: f32) needs { OpenGL32 } {
+    if reg.ui_ids.lookup(key) is .Some(id) {
+        let u = reg.ui[id.to_u64()]
+        let tex = g.ui_gl[id.to_u64()]
+        gfx_quad_tex(g, tex, x, y, u.w.to_f32(), u.h.to_f32(), 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32)
+    }
+}
+
+/// Draws a sub-rectangle (u,v,uw,uh in pixels) of a named UI texture at native size.
+pub fn gfx_draw_ui_part(g: Gfx, reg: Registry, key: str, x: f32, y: f32, u: f32, v: f32, uw: f32, uh: f32) needs { OpenGL32 } {
+    gfx_draw_ui_part_s(g, reg, key, x, y, uw, uh, u, v, uw, uh)
+}
+
+/// Draws a sub-rectangle of a named UI texture, scaled to dw x dh on screen.
+pub fn gfx_draw_ui_part_s(g: Gfx, reg: Registry, key: str, x: f32, y: f32, dw: f32, dh: f32, u: f32, v: f32, uw: f32, uh: f32) needs { OpenGL32 } {
+    if reg.ui_ids.lookup(key) is .Some(id) {
+        let ut = reg.ui[id.to_u64()]
+        let tex = g.ui_gl[id.to_u64()]
+        let tw = ut.w.to_f32()
+        let th = ut.h.to_f32()
+        gfx_quad_tex(g, tex, x, y, dw, dh, u / tw, v / th, (u + uw) / tw, (v + uh) / th, 1.0f32, 1.0f32, 1.0f32, 1.0f32)
+    }
+}
+
+pub fn gfx_draw_atlas(g: Gfx, tile: u16, x: f32, y: f32, w: f32, h: f32, r: f32, gg: f32, b: f32, a: f32) needs { OpenGL32 } {
+    if tile == 65535u16 || g.atlas_tex == 0u32 { return }
+    let ti = tile.to_u64()
+    let tx = ti % 128u64
+    let ty = ti / 128u64
+    let e = 0.02f32
+    let u0 = (tx.to_f32() * 16.0f32 + e) / 2048.0f32
+    let v0 = (ty.to_f32() * 16.0f32 + e) / 2048.0f32
+    let u1 = ((tx + 1u64).to_f32() * 16.0f32 - e) / 2048.0f32
+    let v1 = ((ty + 1u64).to_f32() * 16.0f32 - e) / 2048.0f32
+    gfx_quad_tex(g, g.atlas_tex, x, y, w, h, u0, v0, u1, v1, r, gg, b, a)
+}
+
+pub fn gfx_draw_item(g: Gfx, reg: Registry, item_id: u16, x: f32, y: f32, size: f32) needs { OpenGL32 } {
+    if item_id == 65535u16 || item_id == 0u16 { return }
+    if item_id.to_u64() >= reg.items.len() { return }
+    let tile = reg.items[item_id.to_u64()].icon
+    gfx_draw_atlas(g, tile, x, y, size, size, 1.0f32, 1.0f32, 1.0f32, 1.0f32)
+}
+
+fn mc_color(code: u8) -> (f32, f32, f32) {
+    if code == 48u8 { return (0.0f32, 0.0f32, 0.0f32) }
+    if code == 49u8 { return (0.0f32, 0.0f32, 0.667f32) }
+    if code == 50u8 { return (0.0f32, 0.667f32, 0.0f32) }
+    if code == 51u8 { return (0.0f32, 0.667f32, 0.667f32) }
+    if code == 52u8 { return (0.667f32, 0.0f32, 0.0f32) }
+    if code == 53u8 { return (0.667f32, 0.0f32, 0.667f32) }
+    if code == 54u8 { return (1.0f32, 0.667f32, 0.0f32) }
+    if code == 55u8 { return (0.667f32, 0.667f32, 0.667f32) }
+    if code == 56u8 { return (0.333f32, 0.333f32, 0.333f32) }
+    if code == 57u8 { return (0.333f32, 0.333f32, 1.0f32) }
+    if code == 97u8 { return (0.333f32, 1.0f32, 0.333f32) }
+    if code == 98u8 { return (0.333f32, 1.0f32, 1.0f32) }
+    if code == 99u8 { return (1.0f32, 0.333f32, 0.333f32) }
+    if code == 100u8 { return (1.0f32, 0.333f32, 1.0f32) }
+    if code == 101u8 { return (1.0f32, 1.0f32, 0.333f32) }
+    if code == 102u8 { return (1.0f32, 1.0f32, 1.0f32) }
+    (-1.0f32, -1.0f32, -1.0f32)
+}
+
+fn text_pass(mut g: Gfx, start_x: f32, start_y: f32, s: str, scale: f32, br: f32, bg: f32, bb: f32, ba: f32, shadow: bool, centered: bool, right: bool) needs { OpenGL32 } {
+    let b: [u8] = s
+    let n = b.len()
+    // measure width first
+    let w: f32 = 0.0f32
+    let mi: u64 = 0u64
+    while mi < n {
+        let c = b[mi]
+        if c == 0xC2u8 && mi + 2u64 < n && b[mi + 1u64] == 0xA7u8 {
+            mi = mi + 3u64
+            continue
+        }
+        let code: u64 = if c < 128u8 { c.to_u64() } else { 63u64 }
+        let adv: f32 = if c < 128u8 { g.font_adv[code].to_f32() } else { 6.0f32 }
+        w = w + adv * scale
+        mi = mi + 1u64
+    }
+    let xpos: f32 = if centered { start_x - w / 2.0f32 } else if right { start_x - w } else { start_x }
+    let y = start_y
+    let cr = br
+    let cg = bg
+    let cb = bb
+    // glyph texture
+    let font_tex = g.font_tex
+    OpenGL32.gl_bind_texture(GL_TEXTURE_2D, font_tex)
+    let sh_ox = if shadow { scale } else { 0.0f32 }
+    let sh_oy = if shadow { scale } else { 0.0f32 }
+    let cx = xpos
+    let i: u64 = 0u64
+    while i < n {
+        let c = b[i]
+        if c == 0xC2u8 && i + 2u64 < n && b[i + 1u64] == 0xA7u8 {
+            let code = b[i + 2u64]
+            let col = mc_color(code)
+            if col.0 >= 0.0f32 {
+                if shadow {
+                    cr = col.0 * 0.25f32
+                    cg = col.1 * 0.25f32
+                    cb = col.2 * 0.25f32
+                } else {
+                    cr = col.0
+                    cg = col.1
+                    cb = col.2
+                }
+            }
+            i = i + 3u64
+            continue
+        }
+        if c < 32u8 {
+            i = i + 1u64
+            continue
+        }
+        let code: u64 = if c < 128u8 { c.to_u64() } else { 63u64 }
+        let adv: f32 = if c < 128u8 { g.font_adv[code].to_f32() } else { 6.0f32 }
+        if c != 32u8 && c != 9u8 {
+            let gcol = code % 16u64
+            let grow = code / 16u64
+            let u0 = (gcol * 8u64).to_f32() / 128.0f32
+            let v0 = (grow * 8u64).to_f32() / 128.0f32
+            let u1 = u0 + 8.0f32 / 128.0f32
+            let v1 = v0 + 8.0f32 / 128.0f32
+            OpenGL32.gl_color4f(cr, cg, cb, ba)
+            OpenGL32.gl_begin(GL_QUADS)
+            OpenGL32.gl_tex_coord2f(u0, v0)
+            OpenGL32.gl_vertex2f(cx + sh_ox, y + sh_oy)
+            OpenGL32.gl_tex_coord2f(u0, v1)
+            OpenGL32.gl_vertex2f(cx + sh_ox, y + sh_oy + 8.0f32 * scale)
+            OpenGL32.gl_tex_coord2f(u1, v1)
+            OpenGL32.gl_vertex2f(cx + sh_ox + 8.0f32 * scale, y + sh_oy + 8.0f32 * scale)
+            OpenGL32.gl_tex_coord2f(u1, v0)
+            OpenGL32.gl_vertex2f(cx + sh_ox + 8.0f32 * scale, y + sh_oy)
+            OpenGL32.gl_end()
+        }
+        cx = cx + adv * scale
+        i = i + 1u64
+    }
+}
+
+pub fn gfx_text(mut g: Gfx, x: f32, y: f32, s: str, scale: f32, r: f32, gg: f32, b: f32, a: f32, shadow: bool) needs { OpenGL32 } {
+    if shadow {
+        text_pass(mut g, x, y, s, scale, r, gg, b, a, true, false, false)
+    }
+    text_pass(mut g, x, y, s, scale, r, gg, b, a, false, false, false)
+}
+
+pub fn gfx_text_centered(mut g: Gfx, cx: f32, y: f32, s: str, scale: f32, r: f32, gg: f32, b: f32, a: f32, shadow: bool) needs { OpenGL32 } {
+    if shadow {
+        text_pass(mut g, cx, y, s, scale, r, gg, b, a, true, true, false)
+    }
+    text_pass(mut g, cx, y, s, scale, r, gg, b, a, false, true, false)
+}
+
+pub fn gfx_text_right(mut g: Gfx, rx: f32, y: f32, s: str, scale: f32, r: f32, gg: f32, b: f32, a: f32, shadow: bool) needs { OpenGL32 } {
+    if shadow {
+        text_pass(mut g, rx, y, s, scale, r, gg, b, a, true, false, true)
+    }
+    text_pass(mut g, rx, y, s, scale, r, gg, b, a, false, false, true)
+}
+
+/// Measures the pixel width of `s` at the given scale by rendering a shadow-less pass offscreen.
+pub fn gfx_text_width(g: Gfx, s: str, scale: f32) -> f32 {
+    let b: [u8] = s
+    let n = b.len()
+    let w: f32 = 0.0f32
+    let i: u64 = 0u64
+    while i < n {
+        let c = b[i]
+        if c == 0xC2u8 && i + 2u64 < n && b[i + 1u64] == 0xA7u8 { i = i + 3u64; continue }
+        let code: u64 = if c < 128u8 { c.to_u64() } else { 63u64 }
+        let adv: f32 = if c < 128u8 { g.font_adv[code].to_f32() } else { 6.0f32 }
+        w = w + adv * scale
+        i = i + 1u64
+    }
+    w
+}
+
+// ---------------------------------------------------------------- 3D
+
+pub fn gfx_begin_3d(mut g: Gfx, eye_x: f32, eye_y: f32, eye_z: f32, yaw: f32, pitch: f32, fov: f32, far: f32, sr: f32, sg: f32, sb: f32) needs { OpenGL32 } {
+    OpenGL32.gl_viewport(0i32, 0i32, g.w, g.h)
+    OpenGL32.gl_clear_color(sr, sg, sb, 1.0f32)
+    OpenGL32.gl_clear_depth(1.0f64)
+    OpenGL32.gl_depth_mask(1u8)
+    OpenGL32.gl_enable(GL_DEPTH_TEST)
+    OpenGL32.gl_depth_func(GL_LEQUAL)
+    OpenGL32.gl_disable(GL_CULL_FACE)
+    OpenGL32.gl_disable(GL_BLEND)
+    OpenGL32.gl_disable(GL_ALPHA_TEST)
+    OpenGL32.gl_enable(GL_TEXTURE_2D)
+    OpenGL32.gl_tex_envi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE.to_i32())
+    OpenGL32.gl_clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+    // projection
+    let aspect: f64 = g.w.to_f64() / g.h.to_f64()
+    let zn: f64 = 0.05f64
+    let fl = fov.to_f64() * 0.017453292519943295f64
+    let fh: f64 = (std.f64.sin(fl * 0.5f64) / std.f64.cos(fl * 0.5f64)) * zn
+    OpenGL32.gl_matrix_mode(GL_PROJECTION)
+    OpenGL32.gl_load_identity()
+    OpenGL32.gl_frustum(-fh * aspect, fh * aspect, -fh, fh, zn, far.to_f64())
+    OpenGL32.gl_matrix_mode(GL_MODELVIEW)
+    OpenGL32.gl_load_identity()
+    // fog
+    OpenGL32.gl_enable(GL_FOG)
+    OpenGL32.gl_fogi(GL_FOG_MODE, GL_LINEAR.to_i32())
+    OpenGL32.gl_fogf(GL_FOG_START, far * 0.62f32)
+    OpenGL32.gl_fogf(GL_FOG_END, far * 0.96f32)
+    let fc: [f32; 4] = [sr, sg, sb, 1.0f32]
+    OpenGL32.gl_fogfv(GL_FOG_COLOR, fc)
+    // camera
+    OpenGL32.gl_rotatef(pitch, 1.0f32, 0.0f32, 0.0f32)
+    OpenGL32.gl_rotatef(yaw + 180.0f32, 0.0f32, 1.0f32, 0.0f32)
+    OpenGL32.gl_translatef(-eye_x, -eye_y, -eye_z)
+    OpenGL32.gl_enable(GL_ALPHA_TEST)
+    OpenGL32.gl_alpha_func(GL_GREATER, 0.5f32)
+    OpenGL32.gl_disable_client_state(GL_COLOR_ARRAY)
+}
+
+/// Draws a mesh. pass = 0 opaque/cutout, 1 translucent water/ice.
+pub fn gfx_draw_mesh(mut g: Gfx, mesh: Mesh, pass: u8) needs { OpenGL32 } {
+    if mesh.count <= 0i32 { return }
+    OpenGL32.gl_bind_texture(GL_TEXTURE_2D, g.atlas_tex)
+    if pass == 1u8 {
+        OpenGL32.gl_enable(GL_BLEND)
+        OpenGL32.gl_blend_func(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        OpenGL32.gl_depth_mask(0u8)
+        OpenGL32.gl_disable(GL_ALPHA_TEST)
+    } else {
+        OpenGL32.gl_disable(GL_BLEND)
+        OpenGL32.gl_depth_mask(1u8)
+        OpenGL32.gl_enable(GL_ALPHA_TEST)
+        OpenGL32.gl_alpha_func(GL_GREATER, 0.5f32)
+    }
+    OpenGL32.gl_enable_client_state(GL_VERTEX_ARRAY)
+    OpenGL32.gl_enable_client_state(GL_TEXTURE_COORD_ARRAY)
+    OpenGL32.gl_enable_client_state(GL_COLOR_ARRAY)
+    OpenGL32.gl_vertex_pointer(3i32, GL_FLOAT, 0i32, mesh.pos.view_of())
+    OpenGL32.gl_tex_coord_pointer(2i32, GL_FLOAT, 0i32, mesh.uv.view_of())
+    OpenGL32.gl_color_pointer(4i32, GL_UNSIGNED_BYTE, 0i32, mesh.col.view_of())
+    OpenGL32.gl_draw_arrays(GL_TRIANGLES, 0i32, mesh.count)
+    OpenGL32.gl_disable_client_state(GL_COLOR_ARRAY)
+    OpenGL32.gl_disable_client_state(GL_TEXTURE_COORD_ARRAY)
+    OpenGL32.gl_disable_client_state(GL_VERTEX_ARRAY)
+    if pass == 1u8 {
+        OpenGL32.gl_disable(GL_BLEND)
+        OpenGL32.gl_depth_mask(1u8)
+        OpenGL32.gl_enable(GL_ALPHA_TEST)
+    }
+}
+
+/// Saves the current back buffer as a 24-bit BMP file. Returns true on success.
+pub fn gfx_screenshot(g: Gfx, path: str) -> bool needs { OpenGL32, std.sys.Fs } {
+    let w: i32 = g.w
+    let h: i32 = g.h
+    let n: u64 = w.to_u64() * h.to_u64() * 4u64
+    let px = Vec.filled<u8>(n, 0u8)
+    let sl = px.slice_mut(0u64, n)
+    OpenGL32.gl_finish()
+    OpenGL32.gl_read_pixels(0i32, 0i32, w, h, GL_RGBA, GL_UNSIGNED_BYTE, mut sl)
+    let row_bytes = (w.to_u64() * 3u64 + 3u64) / 4u64 * 4u64
+    let out = std.bytes.Bytes.with_capacity(54u64 + row_bytes * h.to_u64())
+    // BITMAPFILEHEADER
+    out.push_byte(66u8); out.push_byte(77u8)
+    let fsize = 54u64 + row_bytes * h.to_u64()
+    out.push_u32_le(fsize.to_u32())
+    out.push_byte(0u8); out.push_byte(0u8); out.push_byte(0u8); out.push_byte(0u8)
+    out.push_u32_le(54u32)
+    // BITMAPINFOHEADER
+    out.push_u32_le(40u32)
+    out.push_u32_le(w.to_u32())
+    out.push_u32_le(h.to_u32())
+    out.push_u16_le(1u16)
+    out.push_u16_le(24u16)
+    out.push_u32_le(0u32)
+    out.push_u32_le((row_bytes * h.to_u64()).to_u32())
+    out.push_u32_le(2835u32)
+    out.push_u32_le(2835u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    let y: u64 = 0u64
+    while y < h.to_u64() {
+        let x: u64 = 0u64
+        while x < w.to_u64() {
+            let ix = (y * w.to_u64() + x) * 4u64
+            out.push_byte(px[ix + 2u64])
+            out.push_byte(px[ix + 1u64])
+            out.push_byte(px[ix])
+            x = x + 1u64
+        }
+        let pad = row_bytes - w.to_u64() * 3u64
+        let p: u64 = 0u64
+        while p < pad { out.push_byte(0u8); p = p + 1u64 }
+        y = y + 1u64
+    }
+    let data = out.into_vec()
+    try { std.sys.Fs.write(path, data)?; true } catch { _ => false }
+}

@@ -1,0 +1,595 @@
+// data.blood - registry tables loaded from the locally built vanilla asset pack.
+namespace bloodhorizon
+
+pub const KIND_CUBE: u8 = 0
+pub const KIND_PILLAR: u8 = 1
+pub const KIND_CUBE_ORIENTABLE: u8 = 2
+pub const KIND_LEAVES: u8 = 3
+pub const KIND_CUBE_TRANSLUCENT: u8 = 4
+pub const KIND_CROSS: u8 = 5
+pub const KIND_CROP: u8 = 6
+pub const KIND_SLAB: u8 = 7
+pub const KIND_STAIRS: u8 = 8
+pub const KIND_CARPET: u8 = 9
+pub const KIND_TORCH: u8 = 10
+pub const KIND_LIQUID: u8 = 11
+pub const KIND_FENCE: u8 = 12
+pub const KIND_FENCE_GATE: u8 = 13
+pub const KIND_WALL: u8 = 14
+pub const KIND_PANE: u8 = 15
+pub const KIND_DOOR: u8 = 16
+pub const KIND_TRAPDOOR: u8 = 17
+pub const KIND_BUTTON: u8 = 18
+pub const KIND_PRESSURE_PLATE: u8 = 19
+pub const KIND_RAIL: u8 = 20
+pub const KIND_LADDER: u8 = 21
+pub const KIND_VINES: u8 = 22
+pub const KIND_LILY_PAD: u8 = 23
+pub const KIND_CACTUS: u8 = 24
+pub const KIND_SUGARCANE: u8 = 25
+pub const KIND_SNOW_LAYER: u8 = 26
+pub const KIND_FARMLAND: u8 = 27
+pub const KIND_BED: u8 = 28
+pub const KIND_CHEST: u8 = 29
+pub const KIND_ANVIL: u8 = 30
+pub const KIND_LANTERN: u8 = 31
+pub const KIND_CHAIN: u8 = 32
+pub const KIND_CANDLE: u8 = 33
+pub const KIND_SIGN: u8 = 34
+pub const KIND_HANGING_SIGN: u8 = 35
+pub const KIND_FLOWER_POT: u8 = 36
+pub const KIND_BREWING_STAND: u8 = 37
+pub const KIND_CAULDRON: u8 = 38
+pub const KIND_CAMPFIRE: u8 = 39
+pub const KIND_COMPOSTER: u8 = 40
+pub const KIND_BELL: u8 = 41
+pub const KIND_ENCHANTING_TABLE: u8 = 42
+pub const KIND_LECTERN: u8 = 43
+pub const KIND_GRINDSTONE: u8 = 44
+pub const KIND_STONECUTTER: u8 = 45
+pub const KIND_SMITHING_TABLE: u8 = 46
+pub const KIND_LOOM: u8 = 47
+pub const KIND_CARTOGRAPHY_TABLE: u8 = 48
+pub const KIND_FLETCHING_TABLE: u8 = 49
+pub const KIND_SCAFFOLDING: u8 = 50
+pub const KIND_BANNER: u8 = 51
+pub const KIND_SKULL: u8 = 52
+
+pub const ROLE_PX: u64 = 0
+pub const ROLE_NX: u64 = 1
+pub const ROLE_PY: u64 = 2
+pub const ROLE_NY: u64 = 3
+pub const ROLE_PZ: u64 = 4
+pub const ROLE_NZ: u64 = 5
+pub const ROLE_TEX: u64 = 6
+pub const ROLE_TEX2: u64 = 7
+pub const ROLE_TOP: u64 = 8
+pub const ROLE_SIDE: u64 = 9
+pub const ROLE_FRONT: u64 = 10
+pub const ROLE_INNER: u64 = 11
+pub const ROLE_BOTTOM: u64 = 12
+
+pub const BF_OPAQUE: u16 = 1
+pub const BF_SOLID: u16 = 2
+pub const BF_FULL: u16 = 4
+pub const BF_CUTOUT: u16 = 8
+pub const BF_TINT: u16 = 16
+pub const BF_GRAVITY: u16 = 32
+pub const BF_REPLACEABLE: u16 = 64
+pub const BF_AIR: u16 = 128
+pub const BF_LIQUID: u16 = 256
+
+pub struct BlockDef {
+    pub id: u16
+    pub name: str
+    pub kind: u8
+    pub hardness: f32
+    pub blast: f32
+    pub light: u8
+    pub flags: u16
+    pub sound: str
+    pub tex: [u16; 16]
+    pub item: u16
+    pub cls: str
+}
+
+pub struct ItemDef {
+    pub id: u16
+    pub name: str
+    pub block: u16
+    pub max_stack: u8
+    pub max_damage: u16
+    pub food: u8
+    pub saturation: f32
+    pub tool_kind: u8
+    pub tier: u8
+    pub icon: u16
+    pub armor_slot: u8
+}
+
+pub struct Ing { pub items: Vec<u16> }
+
+pub struct Recipe {
+    pub kind: u8
+    pub result: u16
+    pub count: u8
+    pub w: u8
+    pub h: u8
+    pub cells: Vec<u8>
+    pub ings: Vec<Ing>
+    pub xp: f32
+    pub time: u16
+}
+
+pub struct DropDef { pub item: u16, pub min: u8, pub max: u8, pub chance: f32 }
+
+pub struct UiTex { pub key: str, pub w: u32, pub h: u32, pub path: str }
+
+pub struct SoundRef { pub wav: str, pub volume: f32, pub weight: f32 }
+
+pub struct MusicRef { pub event: str, pub wav: str, pub weight: f32 }
+
+pub struct EntityDef { pub name: str, pub width: f32, pub height: f32, pub cls: str, pub category: str, pub fire_immune: bool }
+
+pub struct LangInfo { pub code: str, pub name: str }
+
+pub struct Registry {
+    pub blocks: Vec<BlockDef>
+    pub block_ids: Map<str, u16>
+    pub items: Vec<ItemDef>
+    pub item_ids: Map<str, u16>
+    pub ui: Vec<UiTex>
+    pub ui_ids: Map<str, u16>
+    pub atlas: Map<str, u16>
+    pub recipes: Vec<Recipe>
+    pub drops: Vec<Vec<DropDef>>
+    pub sound_events: Vec<Vec<SoundRef>>
+    pub sound_ids: Map<str, u16>
+    pub music: Vec<MusicRef>
+    pub entities: Vec<EntityDef>
+    pub lang_list: Vec<LangInfo>
+    pub base: str
+    // cached special block ids
+    pub b_air: u16
+    pub b_water: u16
+    pub b_lava: u16
+    pub b_bedrock: u16
+    pub b_cobblestone: u16
+    pub b_stone: u16
+    pub b_dirt: u16
+    pub b_grass: u16
+    pub b_sand: u16
+    pub b_oak_log: u16
+    pub b_oak_leaves: u16
+    pub b_short_grass: u16
+}
+
+pub fn registry_new() -> Registry {
+    Registry {
+        blocks: Vec.new<BlockDef>()
+        block_ids: Map.new<str, u16>()
+        items: Vec.new<ItemDef>()
+        item_ids: Map.new<str, u16>()
+        ui: Vec.new<UiTex>()
+        ui_ids: Map.new<str, u16>()
+        atlas: Map.new<str, u16>()
+        recipes: Vec.new<Recipe>()
+        drops: Vec.new<Vec<DropDef>>()
+        sound_events: Vec.new<Vec<SoundRef>>()
+        sound_ids: Map.new<str, u16>()
+        music: Vec.new<MusicRef>()
+        entities: Vec.new<EntityDef>()
+        lang_list: Vec.new<LangInfo>()
+        base: ""
+        b_air: 0u16
+        b_water: 0u16
+        b_lava: 0u16
+        b_bedrock: 0u16
+        b_cobblestone: 0u16
+        b_stone: 0u16
+        b_dirt: 0u16
+        b_grass: 0u16
+        b_sand: 0u16
+        b_oak_log: 0u16
+        b_oak_leaves: 0u16
+        b_short_grass: 0u16
+    }
+}
+
+pub fn kind_from_name(s: str) -> u8 {
+    if s == "cube" { return KIND_CUBE }
+    if s == "pillar" { return KIND_PILLAR }
+    if s == "cube_orientable" { return KIND_CUBE_ORIENTABLE }
+    if s == "leaves" { return KIND_LEAVES }
+    if s == "cube_translucent" { return KIND_CUBE_TRANSLUCENT }
+    if s == "cross" { return KIND_CROSS }
+    if s == "crop" { return KIND_CROP }
+    if s == "slab" { return KIND_SLAB }
+    if s == "stairs" { return KIND_STAIRS }
+    if s == "carpet" { return KIND_CARPET }
+    if s == "torch" || s == "torch_wall" { return KIND_TORCH }
+    if s == "liquid" { return KIND_LIQUID }
+    if s == "fence" { return KIND_FENCE }
+    if s == "fence_gate" { return KIND_FENCE_GATE }
+    if s == "wall" { return KIND_WALL }
+    if s == "pane" { return KIND_PANE }
+    if s == "door" { return KIND_DOOR }
+    if s == "trapdoor" { return KIND_TRAPDOOR }
+    if s == "button" { return KIND_BUTTON }
+    if s == "pressure_plate" { return KIND_PRESSURE_PLATE }
+    if s == "rail" { return KIND_RAIL }
+    if s == "ladder" { return KIND_LADDER }
+    if s == "vines" { return KIND_VINES }
+    if s == "lily_pad" { return KIND_LILY_PAD }
+    if s == "cactus" { return KIND_CACTUS }
+    if s == "sugarcane" { return KIND_SUGARCANE }
+    if s == "snow_layer" { return KIND_SNOW_LAYER }
+    if s == "farmland" { return KIND_FARMLAND }
+    if s == "bed" { return KIND_BED }
+    if s == "chest" { return KIND_CHEST }
+    if s == "anvil" { return KIND_ANVIL }
+    if s == "lantern" { return KIND_LANTERN }
+    if s == "chain" { return KIND_CHAIN }
+    if s == "candle" || s == "candle_cake" { return KIND_CANDLE }
+    if s == "sign" || s == "sign_wall" { return KIND_SIGN }
+    if s == "hanging_sign" || s == "hanging_sign_wall" { return KIND_HANGING_SIGN }
+    if s == "flower_pot" { return KIND_FLOWER_POT }
+    if s == "brewing_stand" { return KIND_BREWING_STAND }
+    if s == "cauldron" { return KIND_CAULDRON }
+    if s == "campfire" { return KIND_CAMPFIRE }
+    if s == "composter" { return KIND_COMPOSTER }
+    if s == "bell" { return KIND_BELL }
+    if s == "enchanting_table" { return KIND_ENCHANTING_TABLE }
+    if s == "lectern" { return KIND_LECTERN }
+    if s == "grindstone" { return KIND_GRINDSTONE }
+    if s == "stonecutter" { return KIND_STONECUTTER }
+    if s == "smithing_table" { return KIND_SMITHING_TABLE }
+    if s == "loom" { return KIND_LOOM }
+    if s == "cartography_table" { return KIND_CARTOGRAPHY_TABLE }
+    if s == "fletching_table" { return KIND_FLETCHING_TABLE }
+    if s == "scaffolding" { return KIND_SCAFFOLDING }
+    if s == "banner" || s == "banner_wall" { return KIND_BANNER }
+    if s == "skull" { return KIND_SKULL }
+    KIND_CUBE
+}
+
+pub fn kind_non_solid(k: u8) -> bool {
+    k == KIND_CROSS || k == KIND_CROP || k == KIND_TORCH || k == KIND_BUTTON || k == KIND_PRESSURE_PLATE || k == KIND_RAIL || k == KIND_LADDER || k == KIND_VINES || k == KIND_LILY_PAD || k == KIND_SUGARCANE || k == KIND_LIQUID || k == KIND_BANNER || k == KIND_SIGN || k == KIND_HANGING_SIGN || k == KIND_FLOWER_POT || k == KIND_CANDLE || k == KIND_CARPET || k == KIND_SNOW_LAYER || k == KIND_SCAFFOLDING
+}
+
+pub fn role_from_name(s: str) -> i32 {
+    if s == "px" { return 0i32 }
+    if s == "nx" { return 1i32 }
+    if s == "py" { return 2i32 }
+    if s == "ny" { return 3i32 }
+    if s == "pz" { return 4i32 }
+    if s == "nz" { return 5i32 }
+    if s == "tex" { return 6i32 }
+    if s == "tex2" { return 7i32 }
+    if s == "top" { return 8i32 }
+    if s == "side" { return 9i32 }
+    if s == "front" { return 10i32 }
+    if s == "inner" { return 11i32 }
+    if s == "bottom" { return 12i32 }
+    -1i32
+}
+
+pub fn tool_kind_id(s: str) -> u8 {
+    if s == "sword" { return 1u8 }
+    if s == "pickaxe" { return 2u8 }
+    if s == "axe" { return 3u8 }
+    if s == "shovel" { return 4u8 }
+    if s == "hoe" { return 5u8 }
+    if s == "mace" { return 6u8 }
+    if s == "trident" { return 7u8 }
+    if s == "shears" { return 8u8 }
+    0u8
+}
+
+pub fn tier_id(s: str) -> u8 {
+    if s == "wooden" { return 1u8 }
+    if s == "stone" { return 2u8 }
+    if s == "iron" { return 3u8 }
+    if s == "copper" { return 4u8 }
+    if s == "golden" { return 5u8 }
+    if s == "diamond" { return 6u8 }
+    if s == "netherite" { return 7u8 }
+    0u8
+}
+
+pub fn armor_slot_for(name: str) -> u8 {
+    if name.ends_with("_helmet") || name == "turtle_helmet" { return 1u8 }
+    if name.ends_with("_chestplate") || name == "elytra" { return 2u8 }
+    if name.ends_with("_leggings") { return 3u8 }
+    if name.ends_with("_boots") { return 4u8 }
+    0u8
+}
+
+// ---------------------------------------------------------------- loading
+
+fn load_atlas(mut reg: Registry) needs { std.sys.Fs } {
+    let atlas: Map<str, u16> = Map.new<str, u16>()
+    let text = read_text_owned("${reg.base}/atlas.tsv")
+    for line in text.lines() {
+        if line.len() == 0u64 { continue }
+        let c: Vec<str> = line.split("\t")
+        if c.len() < 3u64 { continue }
+        let idx = (std.num.parse_u64(c[1].trim()) ?? 0u64) + (std.num.parse_u64(c[2].trim()) ?? 0u64) * 128u64
+        atlas.insert(c[0].clone(), idx.to_u16())
+    }
+    reg.atlas = atlas
+}
+
+fn load_ui(mut reg: Registry) needs { std.sys.Fs } {
+    let text = read_text_owned("${reg.base}/ui.tsv")
+    for line in text.lines() {
+        if line.len() == 0u64 { continue }
+        let c: Vec<str> = line.split("\t")
+        if c.len() < 4u64 { continue }
+        let key = c[0].clone()
+        let w = (std.num.parse_u64(c[1].trim()) ?? 0u64).to_u32()
+        let h = (std.num.parse_u64(c[2].trim()) ?? 0u64).to_u32()
+        let path = c[3].clone()
+        let id = reg.ui.len().to_u16()
+        reg.ui_ids.insert(key.clone(), id)
+        reg.ui.push(UiTex { key, w, h, path })
+    }
+}
+
+fn load_blocks(mut reg: Registry) -> Vec<str> needs { std.sys.Fs } {
+    let item_names: Vec<str> = Vec.new<str>()
+    let text = read_text_owned("${reg.base}/blocks.tsv")
+    for line in text.lines() {
+        if line.len() == 0u64 { continue }
+        let c: Vec<str> = line.split("\t")
+        if c.len() < 11u64 { continue }
+        let num = std.num.parse_u64(c[0].trim()) ?? 0u64
+        let name = c[1].clone()
+        let kind = kind_from_name(c[2].trim())
+        let hardness = (std.num.parse_f64(c[3].trim()) ?? 0.0).to_f32()
+        let blast = (std.num.parse_f64(c[4].trim()) ?? 0.0).to_f32()
+        let light = (std.num.parse_u64(c[5].trim()) ?? 0u64).to_u8()
+        let fs = c[6].trim()
+        let sound = c[7].trim().clone()
+        let fb: [u8] = fs
+        let mutflags: u16 = 0u16
+        let k: u64 = 0u64
+        while k < fb.len() {
+            let ch = fb[k]
+            if ch == 111u8 { mutflags = mutflags | BF_OPAQUE }
+            else if ch == 115u8 { mutflags = mutflags | BF_SOLID }
+            else if ch == 102u8 { mutflags = mutflags | BF_FULL }
+            else if ch == 99u8 { mutflags = mutflags | BF_CUTOUT }
+            else if ch == 116u8 { mutflags = mutflags | BF_TINT }
+            else if ch == 103u8 { mutflags = mutflags | BF_GRAVITY }
+            else if ch == 114u8 { mutflags = mutflags | BF_REPLACEABLE }
+            else if ch == 97u8 { mutflags = mutflags | BF_AIR }
+            else if ch == 108u8 { mutflags = mutflags | BF_LIQUID }
+            k = k + 1u64
+        }
+        let tex: [u16; 16] = [65535u16; 16]
+        let tx = c[8].trim()
+        if tx != "-" {
+            for pair in tx.split(";") {
+                let eq = pair.find("=") ?? 0u64
+                if eq == 0u64 { continue }
+                let rn = pair[0u64..eq]
+                let rv = pair[eq + 1u64..pair.len()]
+                let role = role_from_name(rn)
+                if role >= 0i32 {
+                    let tile = reg.atlas.lookup(rv) ?? 65535u16
+                    tex[role.to_u64()] = tile
+                }
+            }
+        }
+        let iname = c[9].trim().clone()
+        item_names.push(if iname == "-" { "".clone() } else { iname })
+        let cls = c[10].trim().clone()
+        // derive rendering/physics flags
+        let fullish = kind == KIND_CUBE || kind == KIND_PILLAR || kind == KIND_CUBE_ORIENTABLE
+        let air = (mutflags & BF_AIR) != 0u16
+        let liquid = (mutflags & BF_LIQUID) != 0u16 || kind == KIND_LIQUID
+        let cutout = (mutflags & BF_CUTOUT) != 0u16 || kind == KIND_LEAVES || kind == KIND_CROSS || kind == KIND_CROP || kind == KIND_SUGARCANE || kind == KIND_VINES || kind == KIND_LADDER || kind == KIND_RAIL || kind == KIND_LILY_PAD || kind == KIND_TORCH || kind == KIND_DOOR || kind == KIND_TRAPDOOR || kind == KIND_FENCE || kind == KIND_PANE || kind == KIND_WALL || kind == KIND_SIGN || kind == KIND_HANGING_SIGN || kind == KIND_LANTERN || kind == KIND_CHAIN || kind == KIND_CANDLE || kind == KIND_FLOWER_POT || kind == KIND_BUTTON || kind == KIND_PRESSURE_PLATE || kind == KIND_BANNER || kind == KIND_SCAFFOLDING || kind == KIND_CACTUS || kind == KIND_SNOW_LAYER || kind == KIND_CARPET
+        let opaque = fullish && !cutout && !air && !liquid && (mutflags & BF_REPLACEABLE) == 0u16 && (mutflags & BF_FULL) != 0u16
+        let solid = !air && !liquid && !kind_non_solid(kind) && !(kind == KIND_CACTUS) || kind == KIND_CACTUS
+        let flags = (mutflags & (BF_TINT | BF_GRAVITY | BF_REPLACEABLE | BF_AIR | BF_LIQUID | BF_FULL))
+        let flags2 = flags | (if opaque { BF_OPAQUE } else { 0u16 }) | (if solid { BF_SOLID } else { 0u16 }) | (if cutout { BF_CUTOUT } else { 0u16 })
+        if air { reg.b_air = num.to_u16() }
+        if name == "water" { reg.b_water = num.to_u16() }
+        if name == "lava" { reg.b_lava = num.to_u16() }
+        if name == "bedrock" { reg.b_bedrock = num.to_u16() }
+        if name == "cobblestone" { reg.b_cobblestone = num.to_u16() }
+        if name == "stone" { reg.b_stone = num.to_u16() }
+        if name == "dirt" { reg.b_dirt = num.to_u16() }
+        if name == "grass_block" { reg.b_grass = num.to_u16() }
+        if name == "sand" { reg.b_sand = num.to_u16() }
+        if name == "oak_log" { reg.b_oak_log = num.to_u16() }
+        if name == "oak_leaves" { reg.b_oak_leaves = num.to_u16() }
+        if name == "short_grass" { reg.b_short_grass = num.to_u16() }
+        reg.block_ids.insert(name.clone(), num.to_u16())
+        reg.blocks.push(BlockDef { id: num.to_u16(), name, kind, hardness, blast, light, flags: flags2, sound, tex, item: 65535u16, cls })
+    }
+    item_names
+}
+
+fn load_items(mut reg: Registry) needs { std.sys.Fs } {
+    let text = read_text_owned("${reg.base}/items.tsv")
+    for line in text.lines() {
+        if line.len() == 0u64 { continue }
+        let c: Vec<str> = line.split("\t")
+        if c.len() < 11u64 { continue }
+        let id = (std.num.parse_u64(c[0].trim()) ?? 0u64).to_u16()
+        let name = c[1].clone()
+        let bname = c[2].trim()
+        let block: u16 = if bname == "-" { 65535u16 } else { reg.block_ids.lookup(bname) ?? 65535u16 }
+        let max_stack = (std.num.parse_u64(c[3].trim()) ?? 64u64).to_u8()
+        let max_damage = (std.num.parse_u64(c[4].trim()) ?? 0u64).to_u16()
+        let food = (std.num.parse_u64(c[5].trim()) ?? 0u64).to_u8()
+        let saturation = (std.num.parse_f64(c[6].trim()) ?? 0.0).to_f32()
+        let tool_kind = tool_kind_id(c[7].trim())
+        let tier = tier_id(c[8].trim())
+        let icon = reg.atlas.lookup(c[10].trim()) ?? reg.atlas.lookup("item/barrier") ?? 65535u16
+        let armor_slot = armor_slot_for(name)
+        reg.item_ids.insert(name.clone(), id)
+        reg.items.push(ItemDef { id, name, block, max_stack, max_damage, food, saturation, tool_kind, tier, icon, armor_slot })
+    }
+}
+
+fn load_recipes(mut reg: Registry) needs { std.sys.Fs } {
+    let text = read_text_owned("${reg.base}/recipes.tsv")
+    for line in text.lines() {
+        if line.len() == 0u64 { continue }
+        let c: Vec<str> = line.split("\t")
+        if c.len() < 4u64 { continue }
+        let k = c[0].trim()
+        let result = reg.item_ids.lookup(c[1].trim()) ?? 65535u16
+        if result == 65535u16 { continue }
+        let count = (std.num.parse_u64(c[2].trim()) ?? 1u64).to_u8()
+        if k == "shaped" {
+            let w = (std.num.parse_u64(c[3].trim()) ?? 1u64).to_u8()
+            let h = (std.num.parse_u64(c[4].trim()) ?? 1u64).to_u8()
+            let cells = Vec.new<u8>()
+            let ings = Vec.new<Ing>()
+            let all_ok = true
+            for cs in c[5].trim().split(";") {
+                if cs == "*" { cells.push(0u8); continue }
+                let ing = Ing { items: Vec.new<u16>() }
+                for nm in cs.split("|") {
+                    let iid = reg.item_ids.lookup(nm) ?? 65535u16
+                    if iid != 65535u16 { ing.items.push(iid) }
+                }
+                if ing.items.len() == 0u64 { cells.push(0u8); all_ok = false }
+                else { ings.push(ing); cells.push(ings.len().to_u8()) }
+            }
+            if all_ok { reg.recipes.push(Recipe { kind: 0u8, result, count, w, h, cells, ings, xp: 0.0, time: 200u16 }) }
+        } else if k == "shapeless" {
+            let ings = Vec.new<Ing>()
+            let all_ok = true
+            for cs in c[4].trim().split(";") {
+                let ing = Ing { items: Vec.new<u16>() }
+                for nm in cs.split("|") {
+                    let iid = reg.item_ids.lookup(nm) ?? 65535u16
+                    if iid != 65535u16 { ing.items.push(iid) }
+                }
+                if ing.items.len() == 0u64 { all_ok = false } else { ings.push(ing) }
+            }
+            if all_ok { reg.recipes.push(Recipe { kind: 1u8, result, count, w: 0u8, h: 0u8, cells: Vec.new<u8>(), ings, xp: 0.0, time: 200u16 }) }
+        } else if k == "smelting" {
+            // smelting, item|item, xp, time
+            let ings = Vec.new<Ing>()
+            let ing = Ing { items: Vec.new<u16>() }
+            for nm in c[3].trim().split("|") {
+                let iid = reg.item_ids.lookup(nm) ?? 65535u16
+                if iid != 65535u16 { ing.items.push(iid) }
+            }
+            if ing.items.len() == 0u64 { continue }
+            ings.push(ing)
+            let xp = (std.num.parse_f64(c[4].trim()) ?? 0.0).to_f32()
+            let time = (std.num.parse_u64(c[5].trim()) ?? 200u64).to_u16()
+            reg.recipes.push(Recipe { kind: 2u8, result, count, w: 0u8, h: 0u8, cells: Vec.new<u8>(), ings, xp, time })
+        }
+    }
+}
+
+fn load_drops(mut reg: Registry) needs { std.sys.Fs } {
+    let n = reg.blocks.len()
+    let i: u64 = 0u64
+    while i < n { reg.drops.push(Vec.new<DropDef>()); i = i + 1u64 }
+    let text = read_text_owned("${reg.base}/drops.tsv")
+    for line in text.lines() {
+        if line.len() == 0u64 { continue }
+        let c: Vec<str> = line.split("\t")
+        if c.len() < 5u64 { continue }
+        let bname = c[0].trim()
+        let bid = reg.block_ids.lookup(bname) ?? 65535u16
+        if bid == 65535u16 { continue }
+        let item = reg.item_ids.lookup(c[1].trim()) ?? 65535u16
+        if item == 65535u16 { continue }
+        let min = (std.num.parse_u64(c[2].trim()) ?? 1u64).to_u8()
+        let max = (std.num.parse_u64(c[3].trim()) ?? 1u64).to_u8()
+        let chance = (std.num.parse_f64(c[4].trim()) ?? 1.0).to_f32()
+        reg.drops[bid.to_u64()].push(DropDef { item, min, max, chance })
+    }
+}
+
+fn load_sounds(mut reg: Registry) needs { std.sys.Fs } {
+    let text = read_text_owned("${reg.base}/sounds.tsv")
+    for line in text.lines() {
+        if line.len() == 0u64 { continue }
+        let c: Vec<str> = line.split("\t")
+        if c.len() < 5u64 { continue }
+        let ev = c[0].clone()
+        let wav = c[1].clone()
+        let volume = (std.num.parse_f64(c[2].trim()) ?? 1.0).to_f32()
+        let weight = (std.num.parse_f64(c[4].trim()) ?? 1.0).to_f32()
+        let eid = reg.sound_ids.lookup(ev)
+        if eid is .Some(e) {
+            reg.sound_events[e.to_u64()].push(SoundRef { wav, volume, weight })
+        } else {
+            let nid = reg.sound_events.len().to_u16()
+            reg.sound_ids.insert(ev.clone(), nid)
+            let v = Vec.new<SoundRef>()
+            v.push(SoundRef { wav, volume, weight })
+            reg.sound_events.push(v)
+        }
+    }
+    let mtext = read_text_owned("${reg.base}/music.tsv")
+    for line in mtext.lines() {
+        if line.len() == 0u64 { continue }
+        let c: Vec<str> = line.split("\t")
+        if c.len() < 3u64 { continue }
+        let weight = (std.num.parse_f64(c[2].trim()) ?? 1.0).to_f32()
+        reg.music.push(MusicRef { event: c[0].clone(), wav: c[1].clone(), weight })
+    }
+}
+
+fn load_entities(mut reg: Registry) needs { std.sys.Fs } {
+    let text = read_text_owned("${reg.base}/entities.tsv")
+    for line in text.lines() {
+        if line.len() == 0u64 { continue }
+        let c: Vec<str> = line.split("\t")
+        if c.len() < 6u64 { continue }
+        reg.entities.push(EntityDef {
+            name: c[0].clone(),
+            width: (std.num.parse_f64(c[1].trim()) ?? 0.6).to_f32(),
+            height: (std.num.parse_f64(c[2].trim()) ?? 1.8).to_f32(),
+            cls: c[3].clone(),
+            category: c[4].clone(),
+            fire_immune: c[5].trim() == "1",
+        })
+    }
+}
+
+fn load_lang_list(mut reg: Registry) needs { std.sys.Fs } {
+    let text = read_text_owned("${reg.base}/lang.tsv")
+    for line in text.lines() {
+        if line.len() == 0u64 { continue }
+        let c: Vec<str> = line.split("\t")
+        if c.len() < 2u64 { continue }
+        reg.lang_list.push(LangInfo { code: c[0].clone(), name: c[1].clone() })
+    }
+}
+
+/// Loads the full registry from `base` (e.g. "assets/vanilla").
+pub fn registry_load(base: str) -> Registry needs { std.sys.Fs } {
+    let mutreg = registry_new()
+    mutreg.base = base.clone()
+    load_atlas(mut mutreg)
+    load_ui(mut mutreg)
+    let item_names = load_blocks(mut mutreg)
+    load_items(mut mutreg)
+    let i: u64 = 0u64
+    while i < item_names.len() {
+        let iname = item_names[i]
+        if iname.len() > 0u64 {
+            mutreg.blocks[i].item = mutreg.item_ids.lookup(iname) ?? 65535u16
+        }
+        i = i + 1u64
+    }
+    load_recipes(mut mutreg)
+    load_drops(mut mutreg)
+    load_sounds(mut mutreg)
+    load_entities(mut mutreg)
+    load_lang_list(mut mutreg)
+    mutreg
+}

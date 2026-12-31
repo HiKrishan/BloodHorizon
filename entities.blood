@@ -1,0 +1,447 @@
+// entities.blood - body physics, mobs and item entities.
+namespace bloodhorizon
+
+@derive(Copy)
+pub struct MoveRes {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub vx: f32
+    pub vy: f32
+    pub vz: f32
+    pub on_ground: bool
+    pub hit_x: bool
+    pub hit_z: bool
+}
+
+pub fn solid_at(w: World, reg: Registry, bx: i32, by: i32, bz: i32) -> bool {
+    let id = world_get_block(w, bx, by, bz)
+    if id == 0u16 { return false }
+    (reg.blocks[id.to_u64()].flags & BF_SOLID) != 0u16
+}
+
+fn column_hit(w: World, reg: Registry, bx: i32, bz: i32, y0: f32, y1: f32) -> bool {
+    let by0 = floor_i32(y0 + 0.001f32)
+    let by1 = floor_i32(y1 - 0.001f32)
+    let by = by0
+    while by <= by1 {
+        if solid_at(w, reg, bx, by, bz) { return true }
+        by = by + 1i32
+    }
+    false
+}
+
+/// Axis-separated AABB collision sweep. (x,y,z) is the feet centre; hw is half width, h is height.
+pub fn move_body(w: World, reg: Registry, x0: f32, y0: f32, z0: f32, vx0: f32, vy0: f32, vz0: f32, hw: f32, h: f32, dt: f32) -> MoveRes {
+    let x = x0
+    let y = y0
+    let z = z0
+    let vx = vx0
+    let vy = vy0
+    let vz = vz0
+    let on_ground = false
+    let hit_x = false
+    let hit_z = false
+    let e = 0.001f32
+    // ---- Y
+    let ny = y + vy * dt
+    let xa = floor_i32(x - hw + e)
+    let xb = floor_i32(x + hw - e)
+    let za = floor_i32(z - hw + e)
+    let zb = floor_i32(z + hw - e)
+    if vy <= 0.0f32 {
+        let by_hi = floor_i32(ny + h - e)
+        let by_lo = floor_i32(ny + e)
+        let by = by_hi
+        let done = false
+        while by >= by_lo && !done {
+            let bx = xa
+            while bx <= xb && !done {
+                let bz = za
+                while bz <= zb && !done {
+                    if solid_at(w, reg, bx, by, bz) {
+                        ny = (by + 1i32).to_f32()
+                        vy = 0.0f32
+                        on_ground = true
+                        done = true
+                    }
+                    bz = bz + 1i32
+                }
+                bx = bx + 1i32
+            }
+            by = by - 1i32
+        }
+    } else {
+        let by_hi = floor_i32(ny + h - e)
+        let by_lo = floor_i32(ny + e)
+        let by = by_lo
+        let done = false
+        while by <= by_hi && !done {
+            let bx = xa
+            while bx <= xb && !done {
+                let bz = za
+                while bz <= zb && !done {
+                    if solid_at(w, reg, bx, by, bz) {
+                        ny = by.to_f32() - h
+                        vy = 0.0f32
+                        done = true
+                    }
+                    bz = bz + 1i32
+                }
+                bx = bx + 1i32
+            }
+            by = by + 1i32
+        }
+    }
+    // ---- X
+    let nx = x + vx * dt
+    if vx != 0.0f32 {
+        let bx0 = floor_i32(nx - hw + e)
+        let bx1 = floor_i32(nx + hw - e)
+        let za2 = floor_i32(z - hw + e)
+        let zb2 = floor_i32(z + hw - e)
+        let bx = bx0
+        let done = false
+        while bx <= bx1 && !done {
+            let bz = za2
+            while bz <= zb2 && !done {
+                if column_hit(w, reg, bx, bz, y0, y0 + h) {
+                    if vx > 0.0f32 { nx = bx.to_f32() - hw } else { nx = (bx + 1i32).to_f32() + hw }
+                    done = true
+                }
+                bz = bz + 1i32
+            }
+            bx = bx + 1i32
+        }
+        if done { hit_x = true }
+    }
+    // ---- Z
+    let nz = z + vz * dt
+    if vz != 0.0f32 {
+        let bz0 = floor_i32(nz - hw + e)
+        let bz1 = floor_i32(nz + hw - e)
+        let xa2 = floor_i32(x - hw + e)
+        let xb2 = floor_i32(x + hw - e)
+        let bz = bz0
+        let done = false
+        while bz <= bz1 && !done {
+            let bx = xa2
+            while bx <= xb2 && !done {
+                if column_hit(w, reg, bx, bz, y0, y0 + h) {
+                    if vz > 0.0f32 { nz = bz.to_f32() - hw } else { nz = (bz + 1i32).to_f32() + hw }
+                    done = true
+                }
+                bx = bx + 1i32
+            }
+            bz = bz + 1i32
+        }
+        if done { hit_z = true }
+    }
+    let fvx = vx
+    let fvz = vz
+    if hit_x { fvx = 0.0f32 }
+    if hit_z { fvz = 0.0f32 }
+    MoveRes { x: nx, y: ny, z: nz, vx: fvx, vy, vz: fvz, on_ground, hit_x, hit_z }
+}
+
+/// Approximate atan2 in degrees (max error ~0.01 rad).
+pub fn atan2_deg(y: f32, x: f32) -> f32 {
+    if x == 0.0f32 && y == 0.0f32 { return 0.0f32 }
+    let ax = std.f32.abs(x)
+    let ay = std.f32.abs(y)
+    let a = if ax > ay { ay / ax } else { ax / ay }
+    let r = a * 0.785398163f32 - a * (a - 1.0f32) * (0.2447f32 + 0.0663f32 * a)
+    if ay > ax { r = 1.570796327f32 - r }
+    if x < 0.0f32 { r = 3.141592654f32 - r }
+    if y < 0.0f32 { r = -r }
+    r * 57.29577951f32
+}
+
+// ---------------------------------------------------------------- mobs
+
+pub const MOB_ZOMBIE: u8 = 0
+pub const MOB_SKELETON: u8 = 1
+pub const MOB_CREEPER: u8 = 2
+pub const MOB_SPIDER: u8 = 3
+pub const MOB_PIG: u8 = 4
+pub const MOB_COW: u8 = 5
+pub const MOB_SHEEP: u8 = 6
+pub const MOB_CHICKEN: u8 = 7
+pub const MOB_KINDS: u64 = 8u64
+
+@derive(Copy)
+pub struct Mob {
+    pub kind: u8
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub vx: f32
+    pub vy: f32
+    pub vz: f32
+    pub yaw: f32
+    pub hp: f32
+    pub max_hp: f32
+    pub on_ground: bool
+    pub hurt_t: f32
+    pub attack_cd: f32
+    pub ai_t: f32
+    pub wander_x: f32
+    pub wander_z: f32
+    pub fuse: f32
+    pub panic: f32
+    pub burning: f32
+}
+
+pub fn mob_name(kind: u8) -> str {
+    if kind == MOB_ZOMBIE { return "zombie" }
+    if kind == MOB_SKELETON { return "skeleton" }
+    if kind == MOB_CREEPER { return "creeper" }
+    if kind == MOB_SPIDER { return "spider" }
+    if kind == MOB_PIG { return "pig" }
+    if kind == MOB_COW { return "cow" }
+    if kind == MOB_SHEEP { return "sheep" }
+    "chicken"
+}
+
+pub fn mob_hp(kind: u8) -> f32 {
+    if kind == MOB_ZOMBIE { return 20.0f32 }
+    if kind == MOB_SKELETON { return 20.0f32 }
+    if kind == MOB_CREEPER { return 20.0f32 }
+    if kind == MOB_SPIDER { return 16.0f32 }
+    if kind == MOB_PIG { return 10.0f32 }
+    if kind == MOB_COW { return 10.0f32 }
+    if kind == MOB_SHEEP { return 8.0f32 }
+    4.0f32
+}
+
+pub fn mob_dmg(kind: u8) -> f32 {
+    if kind == MOB_ZOMBIE { return 3.0f32 }
+    if kind == MOB_SKELETON { return 3.0f32 }
+    if kind == MOB_SPIDER { return 2.0f32 }
+    if kind == MOB_CREEPER { return 12.0f32 }
+    0.0f32
+}
+
+pub fn mob_hostile(kind: u8) -> bool {
+    kind <= MOB_SPIDER
+}
+
+pub fn mob_width(kind: u8) -> f32 {
+    if kind == MOB_SPIDER { return 1.3f32 }
+    if kind == MOB_PIG || kind == MOB_COW || kind == MOB_SHEEP { return 0.85f32 }
+    if kind == MOB_CHICKEN { return 0.45f32 }
+    0.6f32
+}
+
+pub fn mob_height(kind: u8) -> f32 {
+    if kind == MOB_ZOMBIE { return 1.9f32 }
+    if kind == MOB_SKELETON { return 1.95f32 }
+    if kind == MOB_CREEPER { return 1.65f32 }
+    if kind == MOB_SPIDER { return 0.85f32 }
+    if kind == MOB_PIG { return 0.9f32 }
+    if kind == MOB_COW { return 1.35f32 }
+    if kind == MOB_SHEEP { return 1.25f32 }
+    0.65f32
+}
+
+pub fn mob_speed(kind: u8) -> f32 {
+    if kind == MOB_ZOMBIE { return 2.3f32 }
+    if kind == MOB_SKELETON { return 2.2f32 }
+    if kind == MOB_CREEPER { return 1.9f32 }
+    if kind == MOB_SPIDER { return 2.7f32 }
+    1.1f32
+}
+
+/// base body colour (r,g,b in 0..1)
+pub fn mob_color(kind: u8) -> (f32, f32, f32) {
+    if kind == MOB_ZOMBIE { return (0.26f32, 0.50f32, 0.44f32) }
+    if kind == MOB_SKELETON { return (0.82f32, 0.82f32, 0.78f32) }
+    if kind == MOB_CREEPER { return (0.30f32, 0.62f32, 0.24f32) }
+    if kind == MOB_SPIDER { return (0.18f32, 0.14f32, 0.14f32) }
+    if kind == MOB_PIG { return (0.90f32, 0.60f32, 0.60f32) }
+    if kind == MOB_COW { return (0.36f32, 0.26f32, 0.20f32) }
+    if kind == MOB_SHEEP { return (0.92f32, 0.92f32, 0.90f32) }
+    (0.94f32, 0.94f32, 0.90f32)
+}
+
+pub fn mob_head_color(kind: u8) -> (f32, f32, f32) {
+    if kind == MOB_ZOMBIE { return (0.36f32, 0.58f32, 0.30f32) }
+    if kind == MOB_SKELETON { return (0.88f32, 0.88f32, 0.85f32) }
+    if kind == MOB_CREEPER { return (0.34f32, 0.68f32, 0.26f32) }
+    if kind == MOB_SPIDER { return (0.24f32, 0.18f32, 0.18f32) }
+    if kind == MOB_PIG { return (0.95f32, 0.66f32, 0.66f32) }
+    if kind == MOB_COW { return (0.40f32, 0.30f32, 0.24f32) }
+    if kind == MOB_SHEEP { return (0.60f32, 0.52f32, 0.46f32) }
+    (0.96f32, 0.96f32, 0.92f32)
+}
+
+pub fn mob_new(kind: u8, x: f32, y: f32, z: f32) -> Mob {
+    let hp = mob_hp(kind)
+    Mob {
+        kind, x, y, z, vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, yaw: 0.0f32,
+        hp, max_hp: hp, on_ground: false, hurt_t: 0.0f32, attack_cd: 0.0f32,
+        ai_t: 0.0f32, wander_x: 0.0f32, wander_z: 0.0f32, fuse: 0.0f32,
+        panic: 0.0f32, burning: 0.0f32,
+    }
+}
+
+/// Advances a mob. Returns 0 normally, 1 if it attacked the player, 2 if a creeper exploded.
+pub fn mob_update(mut m: Mob, w: World, reg: Registry, px: f32, py: f32, pz: f32, dt: f32, daylight: f32, mut rng: Rng) -> u8 {
+    let ev: u8 = 0u8
+    if m.hurt_t > 0.0f32 { m.hurt_t = m.hurt_t - dt }
+    if m.attack_cd > 0.0f32 { m.attack_cd = m.attack_cd - dt }
+    if m.panic > 0.0f32 { m.panic = m.panic - dt }
+    let dx = px - m.x
+    let dy = py - m.y
+    let dz = pz - m.z
+    let dist = std.f32.sqrt(dx * dx + dz * dz)
+    let mvx: f32 = 0.0f32
+    let mvz: f32 = 0.0f32
+    let hostile = mob_hostile(m.kind)
+    let speed = mob_speed(m.kind)
+    let want_jump = false
+    if hostile {
+        // burn in daylight when the sky is visible
+        if (m.kind == MOB_ZOMBIE || m.kind == MOB_SKELETON) && daylight > 0.5f32 {
+            let lx = floor_i32(m.x)
+            let lz = floor_i32(m.z)
+            let ly = floor_i32(m.y + mob_height(m.kind))
+            if world_get_light(w, lx, ly, lz) >= 14u8 || world_get_light(w, lx, floor_i32(m.y), lz) >= 14u8 {
+                m.burning = 0.5f32
+                m.hp = m.hp - 1.2f32 * dt
+            }
+        }
+        if dist < 28.0f32 && std.f32.abs(dy) < 8.0f32 {
+            if m.kind == MOB_CREEPER {
+                if dist < 3.2f32 {
+                    m.fuse = m.fuse + dt
+                    if m.fuse >= 1.5f32 { ev = 2u8 }
+                } else if m.fuse > 0.0f32 {
+                    m.fuse = m.fuse - dt * 2.0f32
+                    if m.fuse < 0.0f32 { m.fuse = 0.0f32 }
+                }
+            }
+            if dist > 0.6f32 && m.kind != MOB_CREEPER {
+                mvx = dx / dist * speed
+                mvz = dz / dist * speed
+            } else if m.kind == MOB_CREEPER && dist > 1.6f32 {
+                mvx = dx / dist * speed
+                mvz = dz / dist * speed
+            }
+            if m.kind != MOB_CREEPER && dist < mob_width(m.kind) * 0.5f32 + 1.0f32 && std.f32.abs(dy) < 2.2f32 && m.attack_cd <= 0.0f32 {
+                m.attack_cd = 1.0f32
+                ev = 1u8
+            }
+            if m.on_ground && (mvx != 0.0f32 || mvz != 0.0f32) {
+                // jump if an obstacle blocks the path ahead
+                let fx = floor_i32(m.x + (dx / dist) * (mob_width(m.kind) * 0.5f32 + 0.6f32))
+                let fz = floor_i32(m.z + (dz / dist) * (mob_width(m.kind) * 0.5f32 + 0.6f32))
+                if solid_at(w, reg, fx, floor_i32(m.y + 0.2f32), fz) && !solid_at(w, reg, fx, floor_i32(m.y + 1.6f32), fz) {
+                    want_jump = true
+                }
+            }
+        }
+    } else {
+        if m.panic > 0.0f32 && dist < 12.0f32 && dist > 0.01f32 {
+            mvx = -dx / dist * 3.2f32
+            mvz = -dz / dist * 3.2f32
+        } else {
+            m.ai_t = m.ai_t - dt
+            if m.ai_t <= 0.0f32 {
+                m.ai_t = 2.0f32 + rng_f32(mut rng) * 3.0f32
+                if rng_chance(mut rng, 0.45f32) {
+                    m.wander_x = 0.0f32
+                    m.wander_z = 0.0f32
+                } else {
+                    let ang = rng_f32(mut rng) * 6.2831853f32
+                    m.wander_x = std.f32.sin(ang) * 1.0f32
+                    m.wander_z = std.f32.cos(ang) * 1.0f32
+                }
+            }
+            mvx = m.wander_x
+            mvz = m.wander_z
+            if m.on_ground && (mvx != 0.0f32 || mvz != 0.0f32) {
+                let fx = floor_i32(m.x + mvx * 0.9f32)
+                let fz = floor_i32(m.z + mvz * 0.9f32)
+                if solid_at(w, reg, fx, floor_i32(m.y + 0.2f32), fz) && !solid_at(w, reg, fx, floor_i32(m.y + 1.6f32), fz) {
+                    want_jump = true
+                }
+            }
+        }
+    }
+    if mvx != 0.0f32 || mvz != 0.0f32 {
+        m.yaw = atan2_deg(mvx, mvz)
+    }
+    // gravity
+    m.vy = m.vy - 28.0f32 * dt
+    if m.vy < -55.0f32 { m.vy = -55.0f32 }
+    // water: float up slowly
+    let feet = world_get_block(w, floor_i32(m.x), floor_i32(m.y + 0.3f32), floor_i32(m.z))
+    let in_water = feet == reg.b_water
+    if in_water {
+        if m.vy < 1.2f32 { m.vy = m.vy + 20.0f32 * dt }
+        if m.vy > 2.0f32 { m.vy = 2.0f32 }
+    }
+    if want_jump && m.on_ground {
+        m.vy = 8.4f32
+    }
+    let hw = mob_width(m.kind) * 0.5f32
+    let h = mob_height(m.kind)
+    let res = move_body(w, reg, m.x, m.y, m.z, mvx, m.vy, mvz, hw, h, dt)
+    m.x = res.x
+    m.y = res.y
+    m.z = res.z
+    m.vy = res.vy
+    m.on_ground = res.on_ground
+    if in_water && res.hit_x {
+        // hop out of water onto a ledge
+        m.vy = 5.0f32
+    }
+    if m.y < -70.0f32 { m.hp = 0.0f32 }
+    if m.hp > m.max_hp { m.hp = m.max_hp }
+    ev
+}
+
+// ---------------------------------------------------------------- item entities
+
+@derive(Copy)
+pub struct ItemEnt {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub vx: f32
+    pub vy: f32
+    pub vz: f32
+    pub stack: Stack
+    pub age: f32
+    pub pickup_delay: f32
+    pub on_ground: bool
+}
+
+pub fn item_ent_new(x: f32, y: f32, z: f32, stack: Stack, vx: f32, vy: f32, vz: f32) -> ItemEnt {
+    ItemEnt { x, y, z, vx, vy, vz, stack, age: 0.0f32, pickup_delay: 0.5f32, on_ground: false }
+}
+
+pub fn item_ent_update(mut e: ItemEnt, w: World, reg: Registry, dt: f32) {
+    e.age = e.age + dt
+    if e.pickup_delay > 0.0f32 { e.pickup_delay = e.pickup_delay - dt }
+    if !e.on_ground {
+        e.vy = e.vy - 22.0f32 * dt
+        if e.vy < -40.0f32 { e.vy = -40.0f32 }
+    }
+    let res = move_body(w, reg, e.x, e.y, e.z, e.vx, e.vy, e.vz, 0.125f32, 0.25f32, dt)
+    e.x = res.x
+    e.y = res.y
+    e.z = res.z
+    e.vy = res.vy
+    e.on_ground = res.on_ground
+    if res.on_ground {
+        let fr = if res.hit_x || res.hit_z { 0.0f32 } else { 0.72f32 }
+        e.vx = res.vx * 0.6f32
+        e.vz = res.vz * 0.6f32
+        let _ = fr
+    } else {
+        e.vx = res.vx
+        e.vz = res.vz
+    }
+}
