@@ -14,6 +14,7 @@ bin/
 
 # Local settings and runtime captures
 config.txt
+launcher.txt
 screenshots/
 *.bmp
 *.png

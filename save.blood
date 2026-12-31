@@ -67,6 +67,7 @@ pub fn settings_save(g: Game) -> bool needs { std.sys.Fs } {
     b.push_str("music=${g.set_music}\n")
     b.push_str("sfx=${g.set_sfx}\n")
     b.push_str("bob=${if g.set_bob { 1i32 } else { 0i32 }}\n")
+    b.push_str("username=${g.username}\n")
     write_bytes("${g.root}/config.txt", b.into_vec())
 }
 
@@ -81,6 +82,8 @@ pub fn settings_load(mut g: Game) needs { std.sys.Fs } {
     g.set_music = clamp_i32(kv_i64(t, "music=", 60i64).to_i32(), 0i32, 100i32)
     g.set_sfx = clamp_i32(kv_i64(t, "sfx=", 80i64).to_i32(), 0i32, 100i32)
     g.set_bob = kv_i64(t, "bob=", 1i64) != 0i64
+    let un = kv_str(t, "username=", "")
+    if un.len() > 0u64 && un.len() <= 16u64 { g.username = un.clone() }
 }
 
 /// Lists saved worlds: (folder names, display names), sorted by folder name.

@@ -658,7 +658,7 @@ pub fn ui_debug(mut g: Game) needs { OpenGL32 } {
         tgt = g.reg.blocks[tid.to_u64()].name
     }
     let lines = [
-        "BloodHorizon 0.1  |  Minecraft Java 26.3 rebuilt in Blood",
+        "BloodHorizon 0.1  |  Minecraft Java 26.3 rebuilt in Blood  |  Player: ${g.username}",
         "${fmt_f32_1(g.fps)} fps  |  frame ${g.frame}  |  dt ${fmt_f32_1(g.dt * 1000.0f32)} ms",
         "XYZ: ${fmt_f32_2(g.px)} / ${fmt_f32_2(g.py)} / ${fmt_f32_2(g.pz)}",
         "Block: ${bx} ${by} ${bz}   Chunk: ${cx} ${cz} [${lx} ${lz}]",

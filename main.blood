@@ -7,6 +7,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.I
     let world = ""
     let seed = ""
     let auto_mode = ""
+    let username = ""
     let shot = ""
     let frames: i64 = 0i64
     let i: u64 = 0u64
@@ -23,6 +24,9 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.I
             i = i + 2u64
         } else if a == "--auto" && i + 1u64 < args.len() {
             auto_mode = args[i + 1u64].clone()
+            i = i + 2u64
+        } else if a == "--username" && i + 1u64 < args.len() {
+            username = args[i + 1u64].clone()
             i = i + 2u64
         } else if a == "--shot" && i + 1u64 < args.len() {
             shot = args[i + 1u64].clone()
@@ -46,6 +50,11 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.I
         } else {
             let g = game_new(move reg, move gfx, move audio, root.clone())
             settings_load(mut g)
+            if username.len() > 0u64 {
+                let un: str = username
+                let cut: u64 = if un.len() > 16u64 { 16u64 } else { un.len() }
+                g.username = un[0u64..cut].clone()
+            }
             apply_gui_scale(mut g)
             let vm = g.set_master.to_u8()
             let vmu = g.set_music.to_u8()
