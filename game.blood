@@ -18,6 +18,7 @@ pub const SCR_SETTINGS: u8 = 6
 pub const SCR_CREATIVE: u8 = 7
 pub const SCR_STATS: u8 = 8
 pub const SCR_TRADE: u8 = 9
+pub const SCR_ADV: u8 = 10
 
 pub const GM_SURVIVAL: u8 = 0
 pub const GM_CREATIVE: u8 = 1
@@ -93,6 +94,27 @@ pub struct Game {
     pub red_dirty: bool
     pub trade_mob: i64
     pub trade_scroll: i32
+    // dimensions / portals / boss
+    pub portal_t: f32
+    pub portal_cd: f32
+    pub end_eyes: Vec<u64>
+    pub dragon_x: f32
+    pub dragon_y: f32
+    pub dragon_z: f32
+    pub dragon_yaw: f32
+    pub dragon_hp: f32
+    pub dragon_alive: bool
+    pub dragon_t: f32
+    pub dragon_phase: i32
+    pub dragon_anim: f32
+    pub dragon_death_t: f32
+    pub end_exit: bool
+    // advancements
+    pub adv_done: Vec<bool>
+    pub adv_toast: i64
+    pub adv_toast_t: f32
+    pub adv_toast_goal: bool
+    pub adv_t: f32
     // player
     pub px: f32
     pub py: f32
@@ -277,6 +299,11 @@ pub fn game_new(move reg: Registry, move gfx: Gfx, move audio: Audio, move root:
         create_gamemode: GM_SURVIVAL, create_hardcore: false,
         creative_page: 0i32, creative_search: "", creative_focus: true,
         red: Vec.new<RedCell>(), red_dirty: false, trade_mob: -1i64, trade_scroll: 0i32,
+        portal_t: 0.0f32, portal_cd: 0.0f32, end_eyes: Vec.new<u64>(),
+        dragon_x: 0.0f32, dragon_y: 82.0f32, dragon_z: 0.0f32, dragon_yaw: 0.0f32,
+        dragon_hp: 200.0f32, dragon_alive: false, dragon_t: 0.0f32, dragon_phase: 0i32,
+        dragon_anim: 0.0f32, dragon_death_t: 0.0f32, end_exit: false,
+        adv_done: Vec.filled<bool>(ADV_COUNT, false), adv_toast: -1i64, adv_toast_t: 0.0f32, adv_toast_goal: false, adv_t: 0.0f32,
         px: 0.5f32, py: 80.0f32, pz: 0.5f32,
         vx: 0.0f32, vy: 0.0f32, vz: 0.0f32,
         yaw: 0.0f32, pitch: 0.0f32,

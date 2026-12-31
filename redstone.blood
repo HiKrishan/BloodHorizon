@@ -17,6 +17,7 @@ pub const RK_DAYLIGHT: u8 = 11
 
 @derive(Copy)
 pub struct RedCell {
+    pub dim: u8
     pub x: i32
     pub y: i32
     pub z: i32
@@ -60,15 +61,15 @@ fn rdir_dz(d: u8) -> i32 {
     if d == 2u8 { 1i32 } else if d == 3u8 { -1i32 } else { 0i32 }
 }
 
-fn red_cell(x: i32, y: i32, z: i32, kind: u8, dir: u8) -> RedCell {
-    RedCell { x, y, z, kind, power: 0u8, on: false, t: 0.0f32, dir, meta: 1u8 }
+fn red_cell(dim: u8, x: i32, y: i32, z: i32, kind: u8, dir: u8) -> RedCell {
+    RedCell { dim, x, y, z, kind, power: 0u8, on: false, t: 0.0f32, dir, meta: 1u8 }
 }
 
 pub fn red_find(g: Game, x: i32, y: i32, z: i32) -> i64 {
     let i: u64 = 0u64
     while i < g.red.len() {
         let c = g.red[i]
-        if c.x == x && c.y == y && c.z == z { return i.to_i64() }
+        if c.dim == g.w.dim && c.x == x && c.y == y && c.z == z { return i.to_i64() }
         i = i + 1u64
     }
     -1i64
@@ -88,13 +89,13 @@ pub fn red_ensure(mut g: Game, x: i32, y: i32, z: i32, kind: u8, dir: u8) -> i64
     if fi >= 0i64 {
         let c = g.red[fi.to_u64()]
         if c.kind != kind {
-            let nc = red_cell(x, y, z, kind, dir)
+            let nc = red_cell(g.w.dim, x, y, z, kind, dir)
             g.red[fi.to_u64()] = nc
             g.red_dirty = true
         }
         return fi
     }
-    g.red.push(red_cell(x, y, z, kind, dir))
+    g.red.push(red_cell(g.w.dim, x, y, z, kind, dir))
     g.red_dirty = true
     (g.red.len() - 1u64).to_i64()
 }
@@ -409,7 +410,7 @@ pub fn red_render(mut g: Game) needs { OpenGL32 } {
     while i < g.red.len() {
         let c = g.red[i]
         let dx = c.x.to_f32() - g.px; let dz = c.z.to_f32() - g.pz
-        if dx * dx + dz * dz < 48.0f32 * 48.0f32 {
+        if c.dim == g.w.dim && dx * dx + dz * dz < 48.0f32 * 48.0f32 {
             let x0 = c.x.to_f32(); let y0 = c.y.to_f32(); let z0 = c.z.to_f32()
             if c.kind == RK_DUST && c.power > 0u8 {
                 let k = c.power.to_f32() / 15.0f32

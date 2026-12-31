@@ -75,7 +75,9 @@ pub fn drop_item(mut g: Game, x: f32, y: f32, z: f32, stack: Stack, vx: f32, vy:
     if g.items.len() >= 256u64 {
         let _ = vec_remove_item_ent(mut g, 0u64)
     }
-    g.items.push(item_ent_new(x, y, z, stack, vx, vy, vz))
+    let e = item_ent_new(x, y, z, stack, vx, vy, vz)
+    e.dim = g.w.dim
+    g.items.push(e)
 }
 
 pub fn drop_item_named(mut g: Game, name: str, count: u16, x: f32, y: f32, z: f32) {
@@ -108,6 +110,25 @@ pub fn mob_kill_loot(mut g: Game, kind: u8, x: f32, y: f32, z: f32) {
     } else if kind == MOB_CHICKEN {
         drop_item_named(mut g, "chicken", 1u16, x, y, z)
         if rng_chance(mut g.rng, 0.5f32) { drop_item_named(mut g, "feather", 1u16, x, y, z) }
+    } else if kind == MOB_BLAZE {
+        drop_item_named(mut g, "blaze_rod", 1u16, x, y, z)
+        if rng_chance(mut g.rng, 0.5f32) { drop_item_named(mut g, "blaze_powder", 1u16, x, y, z) }
+    } else if kind == MOB_GHAST {
+        drop_item_named(mut g, "ghast_tear", 1u16, x, y, z)
+        if rng_chance(mut g.rng, 0.5f32) { drop_item_named(mut g, "gunpowder", 1u16, x, y, z) }
+    } else if kind == MOB_ZOMBIFIED_PIGLIN {
+        if rng_chance(mut g.rng, 0.6f32) { drop_item_named(mut g, "gold_nugget", 1u16 + rng_below(mut g.rng, 3u64).to_u16(), x, y, z) }
+        if rng_chance(mut g.rng, 0.08f32) { drop_item_named(mut g, "gold_ingot", 1u16, x, y, z) }
+    } else if kind == MOB_ENDERMAN {
+        if rng_chance(mut g.rng, 0.85f32) { drop_item_named(mut g, "ender_pearl", 1u16 + rng_below(mut g.rng, 2u64).to_u16(), x, y, z) }
+    } else if kind == MOB_WITHER_SKELETON {
+        drop_item_named(mut g, "bone", 1u16 + rng_below(mut g.rng, 2u64).to_u16(), x, y, z)
+        drop_item_named(mut g, "coal", 1u16, x, y, z)
+    } else if kind == MOB_MAGMA_CUBE {
+        if rng_chance(mut g.rng, 0.7f32) { drop_item_named(mut g, "magma_cream", 1u16, x, y, z) }
+    } else if kind == MOB_PIGLIN {
+        if rng_chance(mut g.rng, 0.6f32) { drop_item_named(mut g, "gold_nugget", 1u16 + rng_below(mut g.rng, 3u64).to_u16(), x, y, z) }
+        if rng_chance(mut g.rng, 0.06f32) { drop_item_named(mut g, "gold_ingot", 1u16, x, y, z) }
     }
 }
 
@@ -156,6 +177,14 @@ pub fn kill_player(mut g: Game, cause: str) needs { Winmm, std.sys.Fs, std.mem.A
 }
 
 pub fn player_respawn(mut g: Game) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if g.w.dim != DIM_OVERWORLD {
+        // respawn always lands in the overworld at the world spawn
+        g.w.dim = DIM_OVERWORLD
+        g.last_chunk_cx = 999999i32
+        g.last_chunk_cz = 999999i32
+        g.portal_cd = 2.0f32
+        g.portal_t = 0.0f32
+    }
     g.health = g.max_health
     g.food = 20.0f32
     g.saturation = 5.0f32
@@ -338,6 +367,7 @@ pub fn player_update(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Ar
     player_use(mut g, dt)
     player_pickup(mut g, dt)
     player_vitals(mut g, dt)
+    portal_check(mut g, dt)
 }
 
 pub fn item_display(g: Game, item: u16) -> str {
@@ -609,6 +639,7 @@ fn player_mine(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } 
 
 fn player_attack(mut g: Game) needs { Winmm, std.sys.Fs, std.mem.Arena } {
     if g.attack_cd > 0.0f32 { return }
+    if dragon_try_hit(mut g) { return }
     let eye = g.py + eye_height(g)
     let d = view_dir(g.yaw, g.pitch)
     let best: i64 = -1i64
@@ -744,7 +775,24 @@ fn player_use(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
         let tx = g.target_hit.bx; let ty = g.target_hit.by; let tz = g.target_hit.bz
         let tid = world_get_block(g.w, tx, ty, tz)
         let tname = g.reg.blocks[tid.to_u64()].name
-        if red_use(mut g, tx, ty, tz) {
+        let flint = g.reg.item_ids.lookup("flint_and_steel") ?? 0u16
+        let eye_item = g.reg.item_ids.lookup("ender_eye") ?? 0u16
+        if held.count > 0u16 && flint != 0u16 && held.item == flint && g.w.dim == DIM_OVERWORLD {
+            let fdir = face_dir(g.target_hit.face)
+            if portal_ignite(mut g, tx + fdir.0, ty + fdir.1, tz + fdir.2) {
+                g.swing_t = 0.25f32
+                opened = true
+            }
+        }
+        if !opened && held.count > 0u16 && eye_item != 0u16 && held.item == eye_item && tname == "end_portal_frame" {
+            if end_frame_use(mut g, tx, ty, tz) {
+                g.swing_t = 0.25f32
+            }
+            opened = true
+        }
+        if opened {
+            // handled above
+        } else if red_use(mut g, tx, ty, tz) {
             opened = true
         } else if tname == "crafting_table" {
             g.craft_size = 3i32
@@ -830,6 +878,10 @@ fn player_use(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
 fn player_pickup(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
     let i: u64 = 0u64
     while i < g.items.len() {
+        if g.items[i].dim != g.w.dim {
+            i = i + 1u64
+            continue
+        }
         let cy = g.py + 0.9f32
         let dx = g.items[i].x - g.px
         let dy = g.items[i].y + 0.15f32 - cy

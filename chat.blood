@@ -332,6 +332,27 @@ pub fn cmd_exec(mut g: Game, line: str) -> bool needs { Winmm, std.sys.Fs, std.m
         chat_push(mut g, "/time set <day|noon|night|midnight|ticks>  /time add <ticks>  /weather <clear|rain|thunder> [s]", CC_GRAY)
         chat_push(mut g, "/tp <x> <y> <z>  /give <item> [count]  /summon <mob> [count]  /setblock <x> <y> <z> <block>", CC_GRAY)
         chat_push(mut g, "/seed  /kill  /heal  /clear  /xp <amount>  /spawnpoint  /stats", CC_GRAY)
+        chat_push(mut g, "/dim <overworld|nether|end>  /advancements (L)", CC_GRAY)
+        return true
+    }
+    if cmd == "dim" || cmd == "dimension" {
+        if args.len() < 1u64 { chat_push(mut g, "Usage: /dim <overworld|nether|end>", CC_RED); return true }
+        let a = lower_ascii(args[0u64])
+        if a == "overworld" || a == "0" || a == "minecraft:overworld" {
+            if g.w.dim == DIM_OVERWORLD { chat_push(mut g, "Already in the Overworld", CC_GRAY); return true }
+            portal_travel(mut g, DIM_OVERWORLD)
+            chat_push(mut g, "Teleported to the Overworld", CC_GREEN)
+        } else if a == "nether" || a == "-1" || a == "minecraft:the_nether" {
+            if g.w.dim == DIM_NETHER { chat_push(mut g, "Already in the Nether", CC_GRAY); return true }
+            portal_travel(mut g, DIM_NETHER)
+            chat_push(mut g, "Teleported to the Nether", CC_GREEN)
+        } else if a == "end" || a == "1" || a == "minecraft:the_end" {
+            if g.w.dim == DIM_END { chat_push(mut g, "Already in the End", CC_GRAY); return true }
+            portal_travel(mut g, DIM_END)
+            chat_push(mut g, "Teleported to the End", CC_GREEN)
+        } else {
+            chat_push(mut g, "Unknown dimension: ${args[0u64]}", CC_RED)
+        }
         return true
     }
     if cmd == "gamemode" || cmd == "gm" {

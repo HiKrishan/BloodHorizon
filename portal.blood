@@ -1,0 +1,524 @@
+// portal.blood - Nether portals, End portals, dimension travel and the Ender Dragon.
+namespace bloodhorizon
+
+fn bid(g: Game, name: str) -> u16 {
+    g.reg.block_ids.lookup(name) ?? 0u16
+}
+
+fn is_frame_block(g: Game, x: i32, y: i32, z: i32, frame: u16) -> bool {
+    world_get_block(g.w, x, y, z) == frame
+}
+
+fn is_airish(g: Game, x: i32, y: i32, z: i32) -> bool {
+    let id = world_get_block(g.w, x, y, z)
+    if id == 0u16 { return true }
+    let bd = g.reg.blocks[id.to_u64()]
+    (bd.flags & BF_REPLACEABLE) != 0u16 && (bd.flags & BF_LIQUID) == 0u16
+}
+
+/// Checks whether the rectangle [x0..x0+w-1] x [y0..y0+h-1] on a frame plane is
+/// enclosed by `frame` blocks and empty inside. `axis` 0 = plane spans X, 1 = spans Z.
+fn frame_ok(g: Game, x0: i32, y0: i32, z0: i32, axis: u8, frame: u16) -> bool {
+    let w: i32 = 2i32
+    let h: i32 = 3i32
+    // interior must be empty
+    let ix: i32 = 0i32
+    while ix < w {
+        let iy: i32 = 0i32
+        while iy < h {
+            let x = if axis == 0u8 { x0 + ix } else { x0 }
+            let z = if axis == 0u8 { z0 } else { z0 + ix }
+            if !is_airish(g, x, y0 + iy, z) { return false }
+            iy = iy + 1i32
+        }
+        ix = ix + 1i32
+    }
+    // bottom + top rows
+    let rx: i32 = -1i32
+    while rx <= w {
+        let bxx = if axis == 0u8 { x0 + rx } else { x0 }
+        let bzz = if axis == 0u8 { z0 } else { z0 + rx }
+        if !is_frame_block(g, bxx, y0 - 1i32, bzz, frame) { return false }
+        if !is_frame_block(g, bxx, y0 + h, bzz, frame) { return false }
+        rx = rx + 1i32
+    }
+    // side columns
+    let ry: i32 = 0i32
+    while ry < h {
+        let lx = if axis == 0u8 { x0 - 1i32 } else { x0 }
+        let lz = if axis == 0u8 { z0 } else { z0 - 1i32 }
+        let rxp = if axis == 0u8 { x0 + w } else { x0 }
+        let rzp = if axis == 0u8 { z0 } else { z0 + w }
+        if !is_frame_block(g, lx, y0 + ry, lz, frame) { return false }
+        if !is_frame_block(g, rxp, y0 + ry, rzp, frame) { return false }
+        ry = ry + 1i32
+    }
+    true
+}
+
+fn fill_portal(mut g: Game, x0: i32, y0: i32, z0: i32, axis: u8, block: u16) {
+    let ix: i32 = 0i32
+    while ix < 2i32 {
+        let iy: i32 = 0i32
+        while iy < 3i32 {
+            let x = if axis == 0u8 { x0 + ix } else { x0 }
+            let z = if axis == 0u8 { z0 } else { z0 + ix }
+            world_set_block(mut g.w, g.reg, x, y0 + iy, z, block, true)
+            iy = iy + 1i32
+        }
+        ix = ix + 1i32
+    }
+}
+
+/// Tries to light a Nether portal whose interior contains (tx,ty,tz). Returns true on success.
+pub fn portal_ignite(mut g: Game, tx: i32, ty: i32, tz: i32) -> bool needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if g.w.dim != DIM_OVERWORLD { return false }
+    let frame = bid(g, "obsidian")
+    let portal = bid(g, "nether_portal")
+    if frame == 0u16 || portal == 0u16 { return false }
+    let axis: i32 = 0i32
+    while axis < 2i32 {
+        let ox: i32 = -1i32
+        while ox <= 0i32 {
+            let oy: i32 = -2i32
+            while oy <= 0i32 {
+                let x0 = if axis == 0i32 { tx + ox } else { tx }
+                let z0 = if axis == 0i32 { tz } else { tz + ox }
+                let y0 = ty + oy
+                if frame_ok(g, x0, y0, z0, axis.to_u8(), frame) {
+                    fill_portal(mut g, x0, y0, z0, axis.to_u8(), portal)
+                    play_sfx(mut g, "block.portal.trigger", 0.7f32)
+                    return true
+                }
+                oy = oy + 1i32
+            }
+            ox = ox + 1i32
+        }
+        axis = axis + 1i32
+    }
+    false
+}
+
+// ---------------------------------------------------------------- end portal frames
+
+/// Handles using an Eye of Ender on an End Portal Frame. Returns true if consumed.
+pub fn end_frame_use(mut g: Game, x: i32, y: i32, z: i32) -> bool needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    let frame = bid(g, "end_portal_frame")
+    if frame == 0u16 || g.w.dim != DIM_OVERWORLD { return false }
+    if world_get_block(g.w, x, y, z) != frame { return false }
+    let pk = pkey(x, y, z)
+    let has = false
+    let i: u64 = 0u64
+    while i < g.end_eyes.len() {
+        if g.end_eyes[i] == pk { has = true; break }
+        i = i + 1u64
+    }
+    if has { return false }
+    if g.end_eyes.len() >= 12u64 { return false }
+    g.end_eyes.push(pk)
+    if g.gamemode != GM_CREATIVE { inv_consume_selected(mut g.inv, 1u16) }
+    play_sfx(mut g, "block.end_portal_frame.fill", 0.8f32)
+    g.swing_t = 0.25f32
+    if g.end_eyes.len() >= 12u64 {
+        // find the ring bounds from the 12 filled frames and fill the 3x3 interior
+        let minx = x; let maxx = x; let minz = z; let maxz = z
+        let k: u64 = 0u64
+        while k < g.end_eyes.len() {
+            let xyz = pkey_unpack(g.end_eyes[k])
+            if xyz.0 < minx { minx = xyz.0 }
+            if xyz.0 > maxx { maxx = xyz.0 }
+            if xyz.2 < minz { minz = xyz.2 }
+            if xyz.2 > maxz { maxz = xyz.2 }
+            k = k + 1u64
+        }
+        // accept a 5x5 ring with corners missing (4 wide interior at most); fill centre 3x3
+        let cx = (minx + maxx) / 2i32
+        let cz = (minz + maxz) / 2i32
+        let portal = bid(g, "end_portal")
+        if portal != 0u16 {
+            let dx: i32 = -1i32
+            while dx <= 1i32 {
+                let dz: i32 = -1i32
+                while dz <= 1i32 {
+                    if world_get_block(g.w, cx + dx, y, cz + dz) == 0u16 || is_airish(g, cx + dx, y, cz + dz) {
+                        world_set_block(mut g.w, g.reg, cx + dx, y, cz + dz, portal, true)
+                    }
+                    dz = dz + 1i32
+                }
+                dx = dx + 1i32
+            }
+            play_sfx(mut g, "block.end_portal.spawn", 0.9f32)
+        }
+    }
+    true
+}
+
+// ---------------------------------------------------------------- arrival helpers
+
+fn find_nether_ground(g: Game, bx: i32, bz: i32) -> i32 {
+    let y: i32 = 100i32
+    while y > 4i32 {
+        let id = world_get_block(g.w, bx, y, bz)
+        let bd = g.reg.blocks[id.to_u64()]
+        if (bd.flags & BF_SOLID) != 0u16 && (bd.flags & BF_LIQUID) == 0u16 {
+            let a1 = world_get_block(g.w, bx, y + 1i32, bz)
+            let a2 = world_get_block(g.w, bx, y + 2i32, bz)
+            if a1 == 0u16 && a2 == 0u16 { return y + 1i32 }
+        }
+        y = y - 1i32
+    }
+    40i32
+}
+
+/// Highest walkable nether shelf in a column (under the ceiling, above the lava sea).
+pub fn nether_floor_y(w: World, reg: Registry, bx: i32, bz: i32) -> i32 {
+    let y: i32 = 100i32
+    while y > 4i32 {
+        let id = world_get_block(w, bx, y, bz)
+        if id != 0u16 && id != w.pal.lava && id != w.pal.water {
+            let bd = reg.blocks[id.to_u64()]
+            if (bd.flags & BF_SOLID) != 0u16 && (bd.flags & BF_LIQUID) == 0u16 {
+                let a1 = world_get_block(w, bx, y + 1i32, bz)
+                let a2 = world_get_block(w, bx, y + 2i32, bz)
+                if a1 == 0u16 && a2 == 0u16 { return y + 1i32 }
+            }
+        }
+        y = y - 1i32
+    }
+    0i32
+}
+
+fn find_overworld_ground(mut w: World, reg: Registry, bx: i32, bz: i32) -> i32 {
+    let cx = floor_div(bx, 16i32)
+    let cz = floor_div(bz, 16i32)
+    let _ = world_ensure_chunk(mut w, reg, cx, cz)
+    let top = world_top_y(w, bx, bz)
+    if top < 1i32 { return 90i32 }
+    top + 1i32
+}
+
+/// Builds a portal frame (4x5 obsidian) with a 2x3 nether portal interior at base y.
+pub fn portal_build(mut g: Game, bx: i32, by: i32, bz: i32, axis: u8) {
+    let obsidian = bid(g, "obsidian")
+    let portal = bid(g, "nether_portal")
+    build_portal(mut g, bx, by, bz, axis, obsidian, portal)
+}
+
+fn build_portal(mut g: Game, bx: i32, by: i32, bz: i32, axis: u8, obsidian: u16, portal: u16) {
+    // interior spans bx..bx+1 (or bz..bz+1), y by..by+2; frame surrounds it
+    let rx: i32 = -1i32
+    while rx <= 2i32 {
+        let px = if axis == 0u8 { bx + rx } else { bx }
+        let pz = if axis == 0u8 { bz } else { bz + rx }
+        world_set_block(mut g.w, g.reg, px, by - 1i32, pz, obsidian, true)
+        world_set_block(mut g.w, g.reg, px, by + 3i32, pz, obsidian, true)
+        rx = rx + 1i32
+    }
+    let ry: i32 = 0i32
+    while ry < 3i32 {
+        let lx = if axis == 0u8 { bx - 1i32 } else { bx }
+        let lz = if axis == 0u8 { bz } else { bz - 1i32 }
+        let hx = if axis == 0u8 { bx + 2i32 } else { bx }
+        let hz = if axis == 0u8 { bz } else { bz + 2i32 }
+        world_set_block(mut g.w, g.reg, lx, by + ry, lz, obsidian, true)
+        world_set_block(mut g.w, g.reg, hx, by + ry, hz, obsidian, true)
+        ry = ry + 1i32
+    }
+    fill_portal(mut g, bx, by, bz, axis, portal)
+}
+
+/// Looks for a nether portal block near a column; returns (x,y,z) of the portal block or none.
+fn nearby_portal(g: Game, bx: i32, by: i32, bz: i32, portal: u16) -> (i32, i32, i32) {
+    let dy: i32 = -12i32
+    while dy <= 12i32 {
+        let dx: i32 = -3i32
+        while dx <= 3i32 {
+            let dz: i32 = -3i32
+            while dz <= 3i32 {
+                if world_get_block(g.w, bx + dx, by + dy, bz + dz) == portal {
+                    return (bx + dx, by + dy, bz + dz)
+                }
+                dz = dz + 1i32
+            }
+            dx = dx + 1i32
+        }
+        dy = dy + 1i32
+    }
+    (-99999i32, -99999i32, -99999i32)
+}
+
+// ---------------------------------------------------------------- travel
+
+/// Moves the player to another dimension. dest: DIM_OVERWORLD / DIM_NETHER / DIM_END.
+pub fn portal_travel(mut g: Game, dest: u8) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if dest == g.w.dim { return }
+    if g.w.dim == DIM_OVERWORLD && dest == DIM_NETHER {
+        let nx = g.px * 0.125f32
+        let nz = g.pz * 0.125f32
+        portal_arrive(mut g, DIM_NETHER, nx, nz)
+    } else if g.w.dim == DIM_NETHER && dest == DIM_OVERWORLD {
+        let nx = g.px * 8.0f32
+        let nz = g.pz * 8.0f32
+        portal_arrive(mut g, DIM_OVERWORLD, nx, nz)
+    } else if dest == DIM_END {
+        g.w.dim = DIM_END
+        let cx = 0i32; let cz = 0i32
+        let _ = world_ensure_chunk(mut g.w, g.reg, cx, cz)
+        let bx = -1i32; let bz = -1i32
+        let _ = world_ensure_chunk(mut g.w, g.reg, bx, bz)
+        if g.end_exit {
+            // the exit portal replaces the central pedestal once the dragon is dead
+            portal_ensure_exit(mut g)
+            g.px = 0.5f32; g.py = 66.0f32; g.pz = 2.5f32
+        } else {
+            g.px = -1.5f32; g.py = 66.0f32; g.pz = -1.5f32
+        }
+        g.vx = 0.0f32; g.vy = 0.0f32; g.vz = 0.0f32
+        g.fall_start_y = g.py
+        g.portal_t = 0.0f32
+        g.portal_cd = 1.5f32
+        g.fade = 1.0f32
+        g.last_chunk_cx = 999999i32
+        g.last_chunk_cz = 999999i32
+        g.stream_t = 0.0f32
+        play_sfx(mut g, "block.portal.travel", 0.9f32)
+        adv_trigger(mut g, "the_end")
+        g.dragon_phase = 0i32
+        g.dragon_t = 0.0f32
+    } else if g.w.dim == DIM_END && dest == DIM_OVERWORLD {
+        // leaving the End puts you at the world spawn
+        let nx = g.spawn_x
+        let nz = g.spawn_z
+        let ny = g.spawn_y
+        g.w.dim = DIM_OVERWORLD
+        g.px = nx; g.py = ny; g.pz = nz
+        g.vx = 0.0f32; g.vy = 0.0f32; g.vz = 0.0f32
+        g.fall_start_y = g.py
+        g.portal_t = 0.0f32
+        g.portal_cd = 1.5f32
+        g.fade = 1.0f32
+        g.last_chunk_cx = 999999i32
+        g.last_chunk_cz = 999999i32
+        g.stream_t = 0.0f32
+        play_sfx(mut g, "block.portal.travel", 0.9f32)
+    }
+}
+
+fn portal_arrive(mut g: Game, dest: u8, nx: f32, nz: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    g.w.dim = dest
+    let bx = floor_i32(nx)
+    let bz = floor_i32(nz)
+    let cx = floor_div(bx, 16i32)
+    let cz = floor_div(bz, 16i32)
+    // the arrival pocket and frame can straddle chunk borders; load the 3x3
+    // neighbourhood first or world_set_block silently drops edits in unloaded chunks
+    let ecx: i32 = -1i32
+    while ecx <= 1i32 {
+        let ecz: i32 = -1i32
+        while ecz <= 1i32 {
+            let _ = world_ensure_chunk(mut g.w, g.reg, cx + ecx, cz + ecz)
+            ecz = ecz + 1i32
+        }
+        ecx = ecx + 1i32
+    }
+    let obsidian = bid(g, "obsidian")
+    let portal = bid(g, "nether_portal")
+    let gy = if dest == DIM_NETHER { find_nether_ground(g, bx, bz) } else { find_overworld_ground(mut g.w, g.reg, bx, bz) }
+    let near = nearby_portal(g, bx, gy, bz, portal)
+    if near.0 != -99999i32 {
+        g.px = near.0.to_f32() + 0.5f32
+        g.py = near.1.to_f32() + 0.01f32
+        g.pz = near.2.to_f32() + 0.5f32
+    } else {
+        // build a 2x3 portal frame at the landing spot; axis alternates by position
+        let axis: u8 = ((bx + bz) & 1i32).to_u8()
+        // flatten a small pocket so the frame is never buried
+        let px: i32 = -3i32
+        while px <= 4i32 {
+            let pz: i32 = -3i32
+            while pz <= 4i32 {
+                let fx = if axis == 0u8 { bx + px } else { bx + pz }
+                let fz = if axis == 0u8 { bz + pz } else { bz + px }
+                let fy: i32 = 0i32
+                while fy < 5i32 {
+                    world_set_block(mut g.w, g.reg, fx, gy + fy, fz, 0u16, true)
+                    fy = fy + 1i32
+                }
+                // floor under the frame so it never floats over a cave or the lava sea
+                let below = world_get_block(g.w, fx, gy - 1i32, fz)
+                if (g.reg.blocks[below.to_u64()].flags & BF_SOLID) == 0u16 {
+                    world_set_block(mut g.w, g.reg, fx, gy - 1i32, fz, obsidian, true)
+                }
+                pz = pz + 1i32
+            }
+            px = px + 1i32
+        }
+        build_portal(mut g, bx, gy, bz, axis, obsidian, portal)
+        g.px = bx.to_f32() + 0.5f32
+        g.py = gy.to_f32() + 0.01f32
+        g.pz = bz.to_f32() + 0.5f32
+    }
+    g.vx = 0.0f32; g.vy = 0.0f32; g.vz = 0.0f32
+    g.fall_start_y = g.py
+    g.portal_t = 0.0f32
+    g.portal_cd = 1.5f32
+    g.fade = 1.0f32
+    g.last_chunk_cx = 999999i32
+    g.last_chunk_cz = 999999i32
+    g.stream_t = 0.0f32
+    play_sfx(mut g, "block.portal.travel", 0.9f32)
+    if dest == DIM_NETHER {
+        adv_trigger(mut g, "nether")
+        adv_trigger(mut g, "we_need_to_go_deeper")
+    }
+}
+
+/// Per-tick portal occupancy check (called from player_update).
+pub fn portal_check(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if g.portal_cd > 0.0f32 { g.portal_cd = g.portal_cd - dt }
+    if g.gamemode == GM_SPECTATOR { return }
+    let feet = world_get_block(g.w, floor_i32(g.px), floor_i32(g.py + 0.3f32), floor_i32(g.pz))
+    let head = world_get_block(g.w, floor_i32(g.px), floor_i32(g.py + 1.4f32), floor_i32(g.pz))
+    let nether_portal = bid(g, "nether_portal")
+    let end_portal = bid(g, "end_portal")
+    if end_portal != 0u16 && (feet == end_portal || head == end_portal) {
+        if g.portal_cd <= 0.0f32 {
+            g.portal_t = g.portal_t + dt
+            if g.portal_t >= 0.35f32 {
+                if g.w.dim == DIM_END {
+                    portal_travel(mut g, DIM_OVERWORLD)
+                } else {
+                    portal_travel(mut g, DIM_END)
+                }
+            }
+        }
+        return
+    }
+    if nether_portal != 0u16 && (feet == nether_portal || head == nether_portal) {
+        if g.portal_cd > 0.0f32 { return }
+        g.portal_t = g.portal_t + dt
+        if g.portal_t >= 2.0f32 {
+            if g.w.dim == DIM_OVERWORLD { portal_travel(mut g, DIM_NETHER) }
+            else if g.w.dim == DIM_NETHER { portal_travel(mut g, DIM_OVERWORLD) }
+        }
+    } else if g.portal_t > 0.0f32 {
+        g.portal_t = g.portal_t - dt * 2.0f32
+        if g.portal_t < 0.0f32 { g.portal_t = 0.0f32 }
+    }
+}
+
+// ---------------------------------------------------------------- end exit portal
+
+/// Places the 3x3 exit portal at the centre of the End and removes the pedestal.
+pub fn portal_ensure_exit(mut g: Game) {
+    let end_portal = bid(g, "end_portal")
+    if end_portal == 0u16 { return }
+    let dx: i32 = -1i32
+    while dx <= 1i32 {
+        let dz: i32 = -1i32
+        while dz <= 1i32 {
+            world_set_block(mut g.w, g.reg, dx, 66i32, dz, end_portal, true)
+            world_set_block(mut g.w, g.reg, dx, 67i32, dz, 0u16, true)
+            world_set_block(mut g.w, g.reg, dx, 68i32, dz, 0u16, true)
+            dz = dz + 1i32
+        }
+        dx = dx + 1i32
+    }
+}
+
+// ---------------------------------------------------------------- dragon
+
+pub fn dragon_damage(mut g: Game, dmg: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if !g.dragon_alive { return }
+    g.dragon_hp = g.dragon_hp - dmg
+    play_sfx(mut g, "entity.ender_dragon.hurt", 0.9f32)
+    if g.dragon_hp <= 0.0f32 {
+        g.dragon_hp = 0.0f32
+        g.dragon_alive = false
+        g.dragon_death_t = 4.0f32
+        g.end_exit = true
+        play_sfx(mut g, "entity.ender_dragon.death", 1.0f32)
+        portal_ensure_exit(mut g)
+        drop_item_named(mut g, "dragon_egg", 1u16, 0.5f32, 77.0f32, 0.5f32)
+        add_xp(mut g, 500.0f32)
+        adv_trigger(mut g, "free_the_end")
+        let _ = save_world(g)
+    }
+}
+
+/// Advances the Ender Dragon's flight. Called each tick while in the End.
+pub fn dragon_update(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if g.w.dim != DIM_END { return }
+    g.dragon_anim = g.dragon_anim + dt
+    if g.dragon_anim > 1000.0f32 { g.dragon_anim = 0.0f32 }
+    if !g.dragon_alive {
+        if g.dragon_death_t > 0.0f32 { g.dragon_death_t = g.dragon_death_t - dt }
+        return
+    }
+    g.dragon_t = g.dragon_t + dt
+    let tx = 0.0f32; let ty = 84.0f32; let tz = 0.0f32
+    let speed = 14.0f32
+    if g.dragon_phase == 0i32 {
+        // wide orbit around the central island
+        let ang = g.dragon_t * 0.34f32
+        tx = std.f32.cos(ang) * 26.0f32
+        tz = std.f32.sin(ang) * 26.0f32
+        ty = 86.0f32 + std.f32.sin(g.dragon_t * 0.7f32) * 4.0f32
+        if g.dragon_t > 26.0f32 { g.dragon_phase = 1i32; g.dragon_t = 0.0f32 }
+    } else if g.dragon_phase == 1i32 {
+        // dive toward the exit portal and circle low over the player
+        let ang = g.dragon_t * 1.2f32
+        tx = std.f32.cos(ang) * 6.0f32
+        tz = std.f32.sin(ang) * 6.0f32
+        ty = 76.0f32
+        speed = 16.0f32
+        if g.dragon_t > 9.0f32 { g.dragon_phase = 2i32; g.dragon_t = 0.0f32 }
+    } else {
+        // perch above the portal and breathe
+        tx = 0.0f32; ty = 75.0f32; tz = 0.0f32
+        speed = 10.0f32
+        if g.dragon_t > 5.0f32 { g.dragon_phase = 0i32; g.dragon_t = 0.0f32 }
+    }
+    let dx = tx - g.dragon_x
+    let dy = ty - g.dragon_y
+    let dz = tz - g.dragon_z
+    let dist = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+    if dist > 0.01f32 {
+        let step = speed * dt
+        let k = if step > dist { 1.0f32 } else { step / dist }
+        g.dragon_x = g.dragon_x + dx * k
+        g.dragon_y = g.dragon_y + dy * k
+        g.dragon_z = g.dragon_z + dz * k
+        let yr = std.f32.atan2(dx, dz) * 57.29577951f32
+        let mut_dy = yr - g.dragon_yaw
+        while mut_dy > 180.0f32 { mut_dy = mut_dy - 360.0f32 }
+        while mut_dy < -180.0f32 { mut_dy = mut_dy + 360.0f32 }
+        g.dragon_yaw = g.dragon_yaw + mut_dy * clamp_f32(dt * 3.0f32, 0.0f32, 1.0f32)
+    }
+    g.dragon_phase = g.dragon_phase
+}
+
+/// Called from player_attack: if the player's swing ray hits the dragon, damages it and returns true.
+pub fn dragon_try_hit(mut g: Game) -> bool needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if g.w.dim != DIM_END || !g.dragon_alive { return false }
+    let eye = g.py + eye_height(g)
+    let d = view_dir(g.yaw, g.pitch)
+    let dx = g.dragon_x - g.px
+    let dy = g.dragon_y + 2.0f32 - eye
+    let dz = g.dragon_z - g.pz
+    let along = dx * d.0 + dy * d.1 + dz * d.2
+    if along < 0.0f32 || along > 7.5f32 { return false }
+    let l2 = dx * dx + dy * dy + dz * dz
+    let perp2 = l2 - along * along
+    if perp2 > 3.6f32 * 3.6f32 { return false }
+    let held = g.inv.slots[g.inv.sel.to_u64()]
+    let dmg: f32 = 4.0f32
+    if held.item != 0u16 {
+        let td = g.reg.items[held.item.to_u64()]
+        if td.tool_kind == 1u8 || td.tool_kind == 3u8 { dmg = tier_attack(td.tier) }
+    }
+    dragon_damage(mut g, dmg)
+    g.swing_t = 0.28f32
+    g.attack_cd = 0.42f32
+    return true
+}

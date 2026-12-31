@@ -1,0 +1,289 @@
+// advance.blood - advancement tree, triggers, toasts and the advancements screen.
+namespace bloodhorizon
+
+pub const ADV_COUNT: u64 = 24u64
+
+pub struct AdvDef {
+    pub id: str
+    pub title: str
+    pub desc: str
+    pub icon: str
+    pub parent: i32
+    pub frame: u8   // 0 task, 1 goal, 2 challenge
+    pub ax: i32
+    pub ay: i32
+}
+
+/// The advancement tree. Columns (ax) grow to the right of the parent, rows (ay) stack branches.
+pub fn adv_defs() -> Vec<AdvDef> {
+    let v = Vec.new<AdvDef>()
+    v.push(AdvDef { id: "stone_age", title: "Stone Age", desc: "Mine stone with your new pickaxe", icon: "cobblestone", parent: -1i32, frame: 0u8, ax: 0i32, ay: 3i32 })
+    v.push(AdvDef { id: "getting_an_upgrade", title: "Getting an Upgrade", desc: "Construct a better pickaxe", icon: "stone_pickaxe", parent: 0i32, frame: 0u8, ax: 1i32, ay: 3i32 })
+    v.push(AdvDef { id: "acquire_hardware", title: "Acquire Hardware", desc: "Smelt an iron ingot", icon: "iron_ingot", parent: 1i32, frame: 0u8, ax: 2i32, ay: 3i32 })
+    v.push(AdvDef { id: "suit_up", title: "Suit Up", desc: "Protect yourself with a piece of iron armor", icon: "iron_chestplate", parent: 2i32, frame: 0u8, ax: 3i32, ay: 3i32 })
+    v.push(AdvDef { id: "isnt_it_iron_pick", title: "Isn't It Iron Pick", desc: "Upgrade your pickaxe", icon: "iron_pickaxe", parent: 2i32, frame: 0u8, ax: 3i32, ay: 2i32 })
+    v.push(AdvDef { id: "diamonds", title: "Diamonds!", desc: "Acquire diamonds", icon: "diamond", parent: 4i32, frame: 0u8, ax: 4i32, ay: 2i32 })
+    v.push(AdvDef { id: "enchanter", title: "Enchanter", desc: "Enchant an item at an enchanting table", icon: "enchanting_table", parent: 5i32, frame: 0u8, ax: 5i32, ay: 1i32 })
+    v.push(AdvDef { id: "librarian", title: "Librarian", desc: "Build some bookshelves to improve your enchantment table", icon: "bookshelf", parent: 5i32, frame: 0u8, ax: 5i32, ay: 0i32 })
+    v.push(AdvDef { id: "monster_hunter", title: "Monster Hunter", desc: "Kill any hostile monster", icon: "iron_sword", parent: 0i32, frame: 0u8, ax: 1i32, ay: 4i32 })
+    v.push(AdvDef { id: "hot_stuff", title: "Hot Stuff", desc: "Fill a bucket with lava", icon: "lava_bucket", parent: 2i32, frame: 0u8, ax: 2i32, ay: 4i32 })
+    v.push(AdvDef { id: "eye_spy", title: "Eye Spy", desc: "Acquire an Eye of Ender", icon: "ender_eye", parent: 2i32, frame: 0u8, ax: 3i32, ay: 4i32 })
+    v.push(AdvDef { id: "the_end", title: "The End?", desc: "Enter the End dimension", icon: "end_stone", parent: 10i32, frame: 0u8, ax: 4i32, ay: 4i32 })
+    v.push(AdvDef { id: "free_the_end", title: "Free the End", desc: "Defeat the Ender Dragon", icon: "dragon_egg", parent: 11i32, frame: 2u8, ax: 5i32, ay: 4i32 })
+    v.push(AdvDef { id: "the_next_generation", title: "The Next Generation", desc: "Hold a Dragon Egg", icon: "dragon_egg", parent: 12i32, frame: 2u8, ax: 6i32, ay: 4i32 })
+    v.push(AdvDef { id: "nether", title: "Into the Nether", desc: "Light a Nether portal and step through", icon: "netherrack", parent: 1i32, frame: 0u8, ax: 2i32, ay: 5i32 })
+    v.push(AdvDef { id: "we_need_to_go_deeper", title: "We Need to Go Deeper", desc: "Build, light and enter a Nether portal", icon: "flint_and_steel", parent: 14i32, frame: 0u8, ax: 3i32, ay: 5i32 })
+    v.push(AdvDef { id: "return_to_sender", title: "Return to Sender", desc: "Destroy a Ghast", icon: "ghast_tear", parent: 15i32, frame: 1u8, ax: 3i32, ay: 6i32 })
+    v.push(AdvDef { id: "brick_by_brick", title: "Brick by Brick", desc: "Obtain Nether Bricks", icon: "nether_bricks", parent: 15i32, frame: 0u8, ax: 2i32, ay: 6i32 })
+    v.push(AdvDef { id: "hidden_in_the_depths", title: "Hidden in the Depths", desc: "Obtain Ancient Debris", icon: "ancient_debris", parent: 15i32, frame: 0u8, ax: 4i32, ay: 6i32 })
+    v.push(AdvDef { id: "cover_me_in_debris", title: "Cover Me in Debris", desc: "Obtain a Netherite Ingot", icon: "netherite_ingot", parent: 18i32, frame: 1u8, ax: 5i32, ay: 6i32 })
+    v.push(AdvDef { id: "who_is_cutting_onions", title: "Who is Cutting Onions?", desc: "Obtain Crying Obsidian", icon: "crying_obsidian", parent: 15i32, frame: 0u8, ax: 4i32, ay: 5i32 })
+    v.push(AdvDef { id: "bake_bread", title: "Bake Bread", desc: "Make bread from wheat", icon: "bread", parent: 0i32, frame: 0u8, ax: 0i32, ay: 4i32 })
+    v.push(AdvDef { id: "the_lie", title: "The Lie", desc: "Bake a cake using wheat, sugar, milk and eggs", icon: "cake", parent: 21i32, frame: 1u8, ax: 0i32, ay: 5i32 })
+    v.push(AdvDef { id: "delicious_fish", title: "Delicious Fish", desc: "Catch and cook a fish", icon: "cooked_cod", parent: 21i32, frame: 0u8, ax: 1i32, ay: 5i32 })
+    v
+}
+
+/// Index of an advancement id, or -1.
+pub fn adv_index(id: str) -> i64 {
+    let defs = adv_defs()
+    let i: u64 = 0u64
+    while i < defs.len() {
+        if defs[i].id == id { return i.to_i64() }
+        i = i + 1u64
+    }
+    -1i64
+}
+
+pub fn adv_is_done(g: Game, id: str) -> bool {
+    let i = adv_index(id)
+    if i < 0i64 { return false }
+    g.adv_done[i.to_u64()]
+}
+
+/// Awards an advancement (if not already earned) and queues the toast.
+pub fn adv_trigger(mut g: Game, id: str) {
+    let i = adv_index(id)
+    if i < 0i64 { return }
+    let iu = i.to_u64()
+    if iu >= g.adv_done.len() { return }
+    if g.adv_done[iu] { return }
+    g.adv_done[iu] = true
+    g.adv_toast = i
+    g.adv_toast_goal = true
+    let defs = adv_defs()
+    if iu < defs.len() && defs[iu].frame == 0u8 { g.adv_toast_goal = false }
+    g.adv_toast_t = 4.5f32
+}
+
+fn inv_has_item(g: Game, item: u16) -> bool {
+    if item == 0u16 { return false }
+    let n = g.inv.slots.len()
+    let i: u64 = 0u64
+    while i < n && i < INV_SLOTS.to_u64() {
+        let s = g.inv.slots[i]
+        if s.item == item && s.count > 0u16 { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+/// Scans the inventory for "acquire X" advancements. Cheap; called on a 0.25 s timer.
+pub fn adv_item_check(mut g: Game) {
+    let pairs = [
+        ("stone_pickaxe", "getting_an_upgrade"),
+        ("iron_ingot", "acquire_hardware"),
+        ("iron_chestplate", "suit_up"),
+        ("iron_pickaxe", "isnt_it_iron_pick"),
+        ("diamond", "diamonds"),
+        ("enchanting_table", "enchanter"),
+        ("bookshelf", "librarian"),
+        ("lava_bucket", "hot_stuff"),
+        ("ender_eye", "eye_spy"),
+        ("ancient_debris", "hidden_in_the_depths"),
+        ("netherite_ingot", "cover_me_in_debris"),
+        ("crying_obsidian", "who_is_cutting_onions"),
+        ("nether_bricks", "brick_by_brick"),
+        ("dragon_egg", "the_next_generation"),
+        ("bread", "bake_bread"),
+        ("cake", "the_lie"),
+        ("cooked_cod", "delicious_fish"),
+    ]
+    let i: u64 = 0u64
+    while i < pairs.len() {
+        let id = pairs[i].1
+        if !adv_is_done(g, id) {
+            let item = g.reg.item_ids.lookup(pairs[i].0) ?? 0u16
+            if inv_has_item(g, item) { adv_trigger(mut g, id) }
+        }
+        i = i + 1u64
+    }
+}
+
+pub fn adv_save(g: Game) -> bool needs { std.sys.Fs } {
+    if !g.has_world || g.world_name.len() == 0u64 { return false }
+    let dir = "${g.root}/saves/${g.world_name}"
+    let defs = adv_defs()
+    let b = std.bytes.Bytes.with_capacity(256u64)
+    let i: u64 = 0u64
+    while i < defs.len() && i < g.adv_done.len() {
+        if g.adv_done[i] { b.push_str("${defs[i].id}\n") }
+        i = i + 1u64
+    }
+    write_bytes("${dir}/advancements.txt", b.into_vec())
+}
+
+pub fn adv_load(mut g: Game) needs { std.sys.Fs } {
+    g.adv_done = Vec.filled<bool>(ADV_COUNT, false)
+    g.adv_toast = -1i64
+    g.adv_toast_t = 0.0f32
+    let txt = read_text_opt("${g.root}/saves/${g.world_name}/advancements.txt")
+    let lines = txt.lines()
+    let l: u64 = 0u64
+    while l < lines.len() {
+        let id = lines[l].trim()
+        if id.len() > 0u64 {
+            let i = adv_index(id)
+            if i >= 0i64 && i.to_u64() < g.adv_done.len() { g.adv_done[i.to_u64()] = true }
+        }
+        l = l + 1u64
+    }
+}
+
+/// Count of earned advancements.
+pub fn adv_done_count(g: Game) -> i32 {
+    let n: i32 = 0i32
+    let i: u64 = 0u64
+    while i < g.adv_done.len() {
+        if g.adv_done[i] { n = n + 1i32 }
+        i = i + 1u64
+    }
+    n
+}
+
+// ---------------------------------------------------------------- toast
+
+/// Draws the advancement toast in the top-right corner. Timer is advanced by game_tick.
+pub fn ui_adv_toast(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena } {
+    if g.adv_toast < 0i64 || g.adv_toast_t <= 0.0f32 { return }
+    let defs = adv_defs()
+    let ti = g.adv_toast.to_u64()
+    if ti >= defs.len() { return }
+    let def = defs[ti]
+    let gw = g.gfx.gui_w.to_f32()
+    let total = 4.5f32
+    let el = total - g.adv_toast_t
+    // slide in from the right over 0.3 s, slide out over the last 0.4 s
+    let mut_slide = 1.0f32
+    if el < 0.3f32 { mut_slide = el / 0.3f32 }
+    if g.adv_toast_t < 0.4f32 { mut_slide = g.adv_toast_t / 0.4f32 }
+    let slide = clamp_f32(mut_slide, 0.0f32, 1.0f32)
+    let w = 170.0f32; let h = 34.0f32
+    let x = gw - (w + 6.0f32) * slide
+    let y = 8.0f32
+    if g.adv_toast_t > 4.45f32 && g.reg.sound_ids.contains("ui.toast.challenge_complete") {
+        play_sfx(mut g, "ui.toast.challenge_complete", 0.8f32)
+    }
+    gfx_rect(g.gfx, x, y, w, h, 0.07f32, 0.07f32, 0.08f32, 0.94f32)
+    gfx_rect(g.gfx, x, y, w, 1.5f32, 1.0f32, 0.85f32, 0.32f32, 1.0f32)
+    gfx_rect(g.gfx, x, y + h - 1.5f32, w, 1.5f32, 1.0f32, 0.85f32, 0.32f32, 1.0f32)
+    gfx_rect(g.gfx, x, y, 1.5f32, h, 1.0f32, 0.85f32, 0.32f32, 1.0f32)
+    gfx_rect(g.gfx, x + w - 1.5f32, y, 1.5f32, h, 1.0f32, 0.85f32, 0.32f32, 1.0f32)
+    let icon = g.reg.item_ids.lookup(def.icon) ?? 0u16
+    if icon != 0u16 { gfx_draw_item(g.gfx, g.reg, icon, x + 10.0f32, y + 9.0f32, 16.0f32) }
+    let head = if g.adv_toast_goal { "Goal Reached!" } else { "Advancement Made!" }
+    gfx_text(mut g.gfx, x + 34.0f32, y + 7.0f32, head, 0.85f32, 1.0f32, 0.85f32, 0.32f32, 1.0f32, true)
+    gfx_text(mut g.gfx, x + 34.0f32, y + 18.0f32, def.title, 0.9f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+}
+
+// ---------------------------------------------------------------- advancements screen
+
+pub fn ui_advancements(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena } {
+    let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
+    gfx_rect(g.gfx, 0.0f32, 0.0f32, gw, gh, 0.05f32, 0.04f32, 0.06f32, 0.88f32)
+    let px = ((gw - 400.0f32) * 0.5f32).to_i32().to_f32()
+    let py = ((gh - 290.0f32) * 0.5f32).to_i32().to_f32()
+    let pw = 400.0f32; let ph = 290.0f32
+    // window panel
+    gfx_rect(g.gfx, px, py, pw, 20.0f32, 0.26f32, 0.2f32, 0.13f32, 1.0f32)
+    gfx_rect(g.gfx, px, py + 20.0f32, pw, ph - 20.0f32, 0.07f32, 0.07f32, 0.09f32, 0.97f32)
+    gfx_rect(g.gfx, px, py, pw, 1.0f32, 0.55f32, 0.42f32, 0.25f32, 1.0f32)
+    gfx_rect(g.gfx, px, py + ph - 1.0f32, pw, 1.0f32, 0.3f32, 0.24f32, 0.15f32, 1.0f32)
+    gfx_text(mut g.gfx, px + 10.0f32, py + 6.0f32, "Advancements", 1.0f32, 1.0f32, 0.95f32, 0.75f32, 1.0f32, true)
+    let cnt = adv_done_count(g)
+    gfx_text_right(mut g.gfx, px + pw - 10.0f32, py + 6.0f32, "${cnt} / ${ADV_COUNT}", 1.0f32, 0.8f32, 0.8f32, 0.8f32, 1.0f32, true)
+    // tree canvas
+    let cx0 = px + 22.0f32
+    let cy0 = py + 38.0f32
+    let cell = 36.0f32
+    let defs = adv_defs()
+    // connector lines first
+    let i: u64 = 0u64
+    while i < defs.len() {
+        let d = defs[i]
+        if d.parent >= 0i32 {
+            let pu = d.parent.to_u64()
+            if pu < defs.len() {
+                let p = defs[pu]
+                let x1 = cx0 + p.ax.to_f32() * cell + 13.0f32
+                let y1 = cy0 + p.ay.to_f32() * cell + 13.0f32
+                let x2 = cx0 + d.ax.to_f32() * cell + 13.0f32
+                let y2 = cy0 + d.ay.to_f32() * cell + 13.0f32
+                let lit = g.adv_done[i] && g.adv_done[pu]
+                let lr = if lit { 1.0f32 } else { 0.32f32 }
+                let lg = if lit { 0.82f32 } else { 0.32f32 }
+                let lb = if lit { 0.3f32 } else { 0.36f32 }
+                let xa = if x1 < x2 { x1 } else { x2 }
+                let xb = if x1 < x2 { x2 } else { x1 }
+                gfx_rect(g.gfx, xa, y1 - 1.0f32, xb - xa + 2.0f32, 2.0f32, lr, lg, lb, 0.95f32)
+                let ya = if y1 < y2 { y1 } else { y2 }
+                let yb = if y1 < y2 { y2 } else { y1 }
+                gfx_rect(g.gfx, x2 - 1.0f32, ya, 2.0f32, yb - ya + 2.0f32, lr, lg, lb, 0.95f32)
+            }
+        }
+        i = i + 1u64
+    }
+    // tiles + hover
+    let mut_hover: i64 = -1i64
+    i = 0u64
+    while i < defs.len() {
+        let d = defs[i]
+        let tx = cx0 + d.ax.to_f32() * cell
+        let ty = cy0 + d.ay.to_f32() * cell
+        let done = g.adv_done[i]
+        let wx = tx - 13.0f32; let wy = ty - 13.0f32
+        // frame colour: task grey, goal rounded gold, challenge purple
+        let mut_fr = 0.34f32; let mut_fg = 0.34f32; let mut_fb = 0.38f32
+        if d.frame == 1u8 { mut_fr = 0.95f32; mut_fg = 0.72f32; mut_fb = 0.18f32 }
+        else if d.frame == 2u8 { mut_fr = 0.72f32; mut_fg = 0.32f32; mut_fb = 0.95f32 }
+        if !done { mut_fr = mut_fr * 0.55f32; mut_fg = mut_fg * 0.55f32; mut_fb = mut_fb * 0.55f32 }
+        gfx_rect(g.gfx, wx, wy, 26.0f32, 26.0f32, mut_fr, mut_fg, mut_fb, 1.0f32)
+        let mut_bg = if done { 0.17f32 } else { 0.1f32 }
+        gfx_rect(g.gfx, wx + 2.0f32, wy + 2.0f32, 22.0f32, 22.0f32, mut_bg, mut_bg, mut_bg + 0.02f32, 1.0f32)
+        let icon = g.reg.item_ids.lookup(d.icon) ?? 0u16
+        if icon != 0u16 { gfx_draw_item(g.gfx, g.reg, icon, wx + 5.0f32, wy + 5.0f32, 16.0f32) }
+        if !done { gfx_rect(g.gfx, wx + 2.0f32, wy + 2.0f32, 22.0f32, 22.0f32, 0.03f32, 0.03f32, 0.05f32, 0.62f32) }
+        if g.mouse_gx >= wx && g.mouse_gx <= wx + 26.0f32 && g.mouse_gy >= wy && g.mouse_gy <= wy + 26.0f32 {
+            mut_hover = i.to_i64()
+            gfx_rect(g.gfx, wx - 1.0f32, wy - 1.0f32, 28.0f32, 28.0f32, 1.0f32, 1.0f32, 1.0f32, 0.22f32)
+        }
+        i = i + 1u64
+    }
+    // detail strip
+    let dy = py + ph - 40.0f32
+    gfx_rect(g.gfx, px + 8.0f32, dy - 4.0f32, pw - 16.0f32, 32.0f32, 0.0f32, 0.0f32, 0.0f32, 0.45f32)
+    if mut_hover >= 0i64 && mut_hover.to_u64() < defs.len() {
+        let d = defs[mut_hover.to_u64()]
+        let done = g.adv_done[mut_hover.to_u64()]
+        let tr = if done { 1.0f32 } else { 0.62f32 }
+        gfx_text(mut g.gfx, px + 14.0f32, dy, d.title, 1.0f32, tr, if done { 0.95f32 } else { 0.62f32 }, if done { 0.55f32 } else { 0.62f32 }, 1.0f32, true)
+        gfx_text(mut g.gfx, px + 14.0f32, dy + 11.0f32, d.desc, 0.85f32, 0.78f32, 0.78f32, 0.78f32, 1.0f32, true)
+        let st = if done { "Earned" } else { "Locked" }
+        gfx_text_right(mut g.gfx, px + pw - 14.0f32, dy + 11.0f32, st, 0.85f32, 0.7f32, 0.7f32, 0.7f32, 1.0f32, true)
+    } else {
+        gfx_text_centered(mut g.gfx, px + pw * 0.5f32, dy + 4.0f32, "Hover an advancement. Press L or Esc to close.", 0.85f32, 0.7f32, 0.7f32, 0.7f32, 1.0f32, true)
+    }
+    if ui_button(mut g, (gw - 160.0f32) * 0.5f32, gh - 30.0f32, 160.0f32, 20.0f32, "Done", true, true) {
+        g.screen = SCR_NONE
+    }
+}

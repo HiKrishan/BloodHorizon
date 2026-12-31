@@ -228,6 +228,29 @@ fn render_mob(mut g: Game, m: Mob) needs { OpenGL32 } {
     } else if m.kind == MOB_CHICKEN {
         cube_emit(-0.18f32, 0.2f32, -0.24f32, 0.18f32, 0.48f32, 0.22f32, r, gg, b, 1.0f32)
         cube_emit(-0.11f32, 0.48f32, 0.02f32, 0.11f32, 0.66f32, 0.2f32, hr, hg, hb, 1.0f32)
+    } else if m.kind == MOB_GHAST {
+        // floating white cube with a ring of hanging tentacles
+        cube_emit(-1.8f32, 0.7f32, -1.8f32, 1.8f32, 3.6f32, 1.8f32, r, gg, b, 1.0f32)
+        cube_emit(-1.95f32, 0.95f32, -1.95f32, 1.95f32, 2.2f32, 1.95f32, r * 0.9f32, gg * 0.9f32, b * 0.9f32, 1.0f32)
+        let ti: i32 = -1i32
+        while ti <= 1i32 {
+            let tx = ti.to_f32() * 1.15f32
+            cube_emit(tx - 0.3f32, 0.0f32, -1.4f32, tx + 0.3f32, 0.8f32, -0.8f32, r * 0.92f32, gg * 0.92f32, b * 0.92f32, 1.0f32)
+            cube_emit(tx - 0.3f32, 0.0f32, 0.8f32, tx + 0.3f32, 0.8f32, 1.4f32, r * 0.92f32, gg * 0.92f32, b * 0.92f32, 1.0f32)
+            cube_emit(-1.4f32, 0.0f32, tx - 0.3f32, -0.8f32, 0.8f32, tx + 0.3f32, r * 0.92f32, gg * 0.92f32, b * 0.92f32, 1.0f32)
+            cube_emit(0.8f32, 0.0f32, tx - 0.3f32, 1.4f32, 0.8f32, tx + 0.3f32, r * 0.92f32, gg * 0.92f32, b * 0.92f32, 1.0f32)
+            ti = ti + 1i32
+        }
+        // eyes + mouth
+        cube_emit(-1.2f32, 2.6f32, 1.8f32, -0.55f32, 3.05f32, 1.9f32, 0.1f32, 0.1f32, 0.12f32, 1.0f32)
+        cube_emit(0.55f32, 2.6f32, 1.8f32, 1.2f32, 3.05f32, 1.9f32, 0.1f32, 0.1f32, 0.12f32, 1.0f32)
+        cube_emit(-0.35f32, 1.5f32, 1.8f32, 0.35f32, 1.95f32, 1.9f32, 0.12f32, 0.12f32, 0.14f32, 1.0f32)
+    } else if m.kind == MOB_MAGMA_CUBE {
+        // translucent-looking gel cube with a hot core
+        cube_emit(-0.55f32, 0.08f32, -0.55f32, 0.55f32, 0.9f32, 0.55f32, r * 0.55f32, gg * 0.35f32, b * 0.3f32, 1.0f32)
+        cube_emit(-0.36f32, 0.22f32, -0.36f32, 0.36f32, 0.72f32, 0.36f32, 1.0f32, 0.62f32, 0.12f32, 1.0f32)
+        cube_emit(-0.3f32, 0.48f32, 0.36f32, -0.12f32, 0.64f32, 0.56f32, 0.2f32, 0.1f32, 0.05f32, 1.0f32)
+        cube_emit(0.12f32, 0.48f32, 0.36f32, 0.3f32, 0.64f32, 0.56f32, 0.2f32, 0.1f32, 0.05f32, 1.0f32)
     } else if m.kind == MOB_VILLAGER {
         // robed villager: robe body, folded arms, big head with a nose
         let lw = hw * 0.34f32
@@ -248,6 +271,34 @@ fn render_mob(mut g: Game, m: Mob) needs { OpenGL32 } {
         if m.kind == MOB_ZOMBIE || m.kind == MOB_SKELETON {
             cube_emit(-hw * 0.82f32, h * 0.56f32, hw * 0.42f32, -hw * 0.82f32 + hw * 0.34f32, h * 0.74f32, hw * 1.2f32, r, gg, b, 1.0f32)
             cube_emit(hw * 0.82f32 - hw * 0.34f32, h * 0.56f32, hw * 0.42f32, hw * 0.82f32, h * 0.74f32, hw * 1.2f32, r, gg, b, 1.0f32)
+        } else if m.kind == MOB_BLAZE {
+            // floating rods orbiting a core, head cube on top
+            let ri: i32 = 0i32
+            while ri < 12i32 {
+                let ang = ri.to_f32() * 0.5235988f32 + g.now.to_f32() * 0.002f32
+                let rx = std.f32.cos(ang) * 0.42f32
+                let rz = std.f32.sin(ang) * 0.42f32
+                let ry = 0.25f32 + (ri % 3i32).to_f32() * 0.34f32
+                cube_emit(rx - 0.07f32, ry, rz - 0.07f32, rx + 0.07f32, ry + 0.42f32, rz + 0.07f32, 0.98f32, 0.78f32, 0.22f32, 1.0f32)
+                ri = ri + 1i32
+            }
+            cube_emit(-0.32f32, 1.5f32, -0.32f32, 0.32f32, 2.1f32, 0.32f32, 1.0f32, 0.86f32, 0.34f32, 1.0f32)
+            cube_emit(-0.22f32, 1.72f32, 0.32f32, -0.08f32, 1.86f32, 0.4f32, 0.2f32, 0.12f32, 0.05f32, 1.0f32)
+            cube_emit(0.08f32, 1.72f32, 0.32f32, 0.22f32, 1.86f32, 0.4f32, 0.2f32, 0.12f32, 0.05f32, 1.0f32)
+        } else if m.kind == MOB_ENDERMAN {
+            // tall thin frame, glowing violet eyes
+            cube_emit(-0.2f32, h * 0.28f32, -0.2f32, -0.12f32, 0.0f32, 0.2f32, 0.05f32, 0.04f32, 0.07f32, 1.0f32)
+            cube_emit(0.12f32, h * 0.28f32, -0.2f32, 0.2f32, 0.0f32, 0.2f32, 0.05f32, 0.04f32, 0.07f32, 1.0f32)
+            cube_emit(-0.22f32, h * 0.28f32, h * 0.48f32, 0.22f32, h * 0.64f32, h * 0.61f32, 0.06f32, 0.05f32, 0.08f32, 1.0f32)
+            cube_emit(-0.22f32, h * 0.64f32, -0.24f32, 0.22f32, h * 0.86f32, 0.22f32, 0.06f32, 0.05f32, 0.08f32, 1.0f32)
+            cube_emit(-0.16f32, h * 0.78f32, 0.22f32, -0.04f32, h * 0.82f32, 0.27f32, 0.78f32, 0.32f32, 0.95f32, 1.0f32)
+            cube_emit(0.04f32, h * 0.78f32, 0.22f32, 0.16f32, h * 0.82f32, 0.27f32, 0.78f32, 0.32f32, 0.95f32, 1.0f32)
+            // long lanky arms
+            cube_emit(-0.34f32, h * 0.28f32, -0.08f32, -0.24f32, h * 0.66f32, 0.08f32, 0.05f32, 0.04f32, 0.07f32, 1.0f32)
+            cube_emit(0.24f32, h * 0.28f32, -0.08f32, 0.34f32, h * 0.66f32, 0.08f32, 0.05f32, 0.04f32, 0.07f32, 1.0f32)
+        } else if m.kind == MOB_WITHER_SKELETON {
+            // extra dark ribs + bow arm
+            cube_emit(-hw * 0.55f32, h * 0.5f32, hw * 0.42f32, hw * 0.55f32, h * 0.56f32, hw * 0.55f32, 0.10f32, 0.10f32, 0.11f32, 1.0f32)
         }
     } else {
         // quadruped: four legs, barrel body, head
@@ -293,26 +344,79 @@ fn render_item_ent(mut g: Game, e: ItemEnt) needs { OpenGL32 } {
     OpenGL32.gl_end()
 }
 
+/// The Ender Dragon: black body, neck, head, tail, and flapping wings. On death it rolls and sinks.
+fn render_dragon(mut g: Game) needs { OpenGL32 } {
+    if g.w.dim != DIM_END { return }
+    if !g.dragon_alive && g.dragon_death_t <= 0.0f32 { return }
+    let death = if !g.dragon_alive { 1.0f32 - clamp_f32(g.dragon_death_t / 4.0f32, 0.0f32, 1.0f32) } else { 0.0f32 }
+    let flap = std.f32.sin(g.dragon_anim * 3.2f32)
+    OpenGL32.gl_push_matrix()
+    OpenGL32.gl_translatef(g.dragon_x, g.dragon_y - death * 12.0f32, g.dragon_z)
+    OpenGL32.gl_rotatef(g.dragon_yaw, 0.0f32, 1.0f32, 0.0f32)
+    OpenGL32.gl_rotatef(death * 80.0f32, 0.0f32, 0.0f32, 1.0f32)
+    let br = 0.12f32; let bg = 0.10f32; let bb = 0.19f32
+    if death > 0.0f32 {
+        br = mixc(br, 0.85f32, death); bg = mixc(bg, 0.55f32, death); bb = mixc(bb, 0.95f32, death)
+    }
+    // body, neck, head, jaw, tail
+    cube_emit(-0.9f32, -0.55f32, -3.2f32, 0.9f32, 0.65f32, 1.2f32, br, bg, bb, 1.0f32)
+    cube_emit(-0.45f32, -0.25f32, 1.2f32, 0.45f32, 0.5f32, 2.4f32, br, bg, bb, 1.0f32)
+    cube_emit(-0.62f32, -0.45f32, 2.4f32, 0.62f32, 0.55f32, 3.5f32, br * 1.25f32, bg * 1.25f32, bb * 1.25f32, 1.0f32)
+    cube_emit(-0.42f32, -0.72f32, 2.8f32, 0.42f32, -0.45f32, 3.6f32, br, bg, bb, 1.0f32)
+    cube_emit(-0.35f32, -0.25f32, -5.6f32, 0.35f32, 0.25f32, -3.2f32, br, bg, bb, 1.0f32)
+    // glowing violet eyes
+    cube_emit(-0.52f32, 0.12f32, 3.45f32, -0.22f32, 0.34f32, 3.6f32, 0.78f32, 0.30f32, 0.98f32, 1.0f32)
+    cube_emit(0.22f32, 0.12f32, 3.45f32, 0.52f32, 0.34f32, 3.6f32, 0.78f32, 0.30f32, 0.98f32, 1.0f32)
+    // spine ridges
+    let si: i32 = 0i32
+    while si < 5i32 {
+        let zz = -2.8f32 + si.to_f32() * 0.8f32
+        cube_emit(-0.12f32, 0.65f32, zz, 0.12f32, 1.0f32, zz + 0.35f32, 0.16f32, 0.13f32, 0.22f32, 1.0f32)
+        si = si + 1i32
+    }
+    // wings: membrane slabs hinged at the shoulders
+    let wr = 0.15f32; let wg = 0.12f32; let wb = 0.24f32
+    let flap_deg = -16.0f32 - flap * 28.0f32
+    OpenGL32.gl_push_matrix()
+    OpenGL32.gl_translatef(-0.85f32, 0.42f32, 0.4f32)
+    OpenGL32.gl_rotatef(flap_deg, 0.0f32, 0.0f32, 1.0f32)
+    cube_emit(-7.5f32, -0.08f32, -2.2f32, 0.0f32, 0.08f32, 1.1f32, wr, wg, wb, 1.0f32)
+    cube_emit(-9.2f32, -0.08f32, -1.2f32, -7.5f32, 0.08f32, 0.5f32, wr, wg, wb, 1.0f32)
+    OpenGL32.gl_pop_matrix()
+    OpenGL32.gl_push_matrix()
+    OpenGL32.gl_translatef(0.85f32, 0.42f32, 0.4f32)
+    OpenGL32.gl_rotatef(-flap_deg, 0.0f32, 0.0f32, 1.0f32)
+    cube_emit(0.0f32, -0.08f32, -2.2f32, 7.5f32, 0.08f32, 1.1f32, wr, wg, wb, 1.0f32)
+    cube_emit(7.5f32, -0.08f32, -1.2f32, 9.2f32, 0.08f32, 0.5f32, wr, wg, wb, 1.0f32)
+    OpenGL32.gl_pop_matrix()
+    OpenGL32.gl_pop_matrix()
+}
+
 fn render_entities(mut g: Game) needs { OpenGL32 } {
     OpenGL32.gl_disable(GL_TEXTURE_2D)
     OpenGL32.gl_disable(GL_ALPHA_TEST)
     let i: u64 = 0u64
     while i < g.mobs.len() {
         let m = g.mobs[i]
-        let dx = m.x - g.px; let dz = m.z - g.pz
-        if dx * dx + dz * dz < 96.0f32 * 96.0f32 {
-            render_mob(mut g, m)
+        if m.dim == g.w.dim {
+            let dx = m.x - g.px; let dz = m.z - g.pz
+            if dx * dx + dz * dz < 96.0f32 * 96.0f32 {
+                render_mob(mut g, m)
+            }
         }
         i = i + 1u64
     }
+    render_dragon(mut g)
     OpenGL32.gl_enable(GL_TEXTURE_2D)
     OpenGL32.gl_enable(GL_ALPHA_TEST)
     let j: u64 = 0u64
     while j < g.items.len() {
         let e = g.items[j]
-        let dx = e.x - g.px; let dz = e.z - g.pz
-        if dx * dx + dz * dz < 64.0f32 * 64.0f32 {
-            render_item_ent(mut g, e)
+        if e.dim == g.w.dim {
+            let dx = e.x - g.px; let dz = e.z - g.pz
+            if dx * dx + dz * dz < 64.0f32 * 64.0f32 {
+                render_item_ent(mut g, e)
+            }
         }
         j = j + 1u64
     }
@@ -396,11 +500,39 @@ fn render_weather(mut g: Game, ex: f32, ey: f32, ez: f32) needs { OpenGL32 } {
     OpenGL32.gl_enable(GL_ALPHA_TEST)
 }
 
+/// Static star field for the End: no sun, no moon, cold violet points.
+fn render_end_stars(ex: f32, ey: f32, ez: f32, far: f32) needs { OpenGL32 } {
+    let dist = far * 0.72f32
+    OpenGL32.gl_disable(GL_FOG)
+    OpenGL32.gl_disable(GL_TEXTURE_2D)
+    OpenGL32.gl_disable(GL_DEPTH_TEST)
+    OpenGL32.gl_disable(GL_ALPHA_TEST)
+    OpenGL32.gl_enable(GL_BLEND)
+    OpenGL32.gl_blend_func(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+    OpenGL32.gl_point_size(2.0f32)
+    OpenGL32.gl_color4f(0.82f32, 0.74f32, 1.0f32, 0.85f32)
+    OpenGL32.gl_begin(GL_POINTS)
+    let si: i32 = 0i32
+    while si < 320i32 {
+        let a1 = ((si * 7919i32 + 13i32) % 360i32).to_f32() * 0.017453292f32
+        let a2 = (((si * 104729i32 + 7i32) % 180i32) - 10i32).to_f32() * 0.017453292f32
+        let c2 = std.f32.cos(a2)
+        OpenGL32.gl_vertex3f(ex + std.f32.cos(a1) * c2 * dist * 1.35f32, ey + std.f32.sin(a2) * dist * 1.35f32, ez + std.f32.sin(a1) * c2 * dist * 1.35f32)
+        si = si + 1i32
+    }
+    OpenGL32.gl_end()
+    OpenGL32.gl_point_size(1.0f32)
+    OpenGL32.gl_disable(GL_BLEND)
+    OpenGL32.gl_enable(GL_DEPTH_TEST)
+    OpenGL32.gl_enable(GL_TEXTURE_2D)
+    OpenGL32.gl_enable(GL_FOG)
+}
+
 pub fn render_world(mut g: Game) needs { OpenGL32 } {
-    let sky = sky_colors(g.time_ticks)
+    let sky = if g.w.dim == DIM_NETHER { (0.20f32, 0.035f32, 0.025f32) } else if g.w.dim == DIM_END { (0.022f32, 0.014f32, 0.05f32) } else { sky_colors(g.time_ticks) }
     let mut_sr = sky.0; let mut_sg = sky.1; let mut_sb = sky.2
-    // overcast darkening + lightning flash
-    if g.weather != 0u8 {
+    // overcast darkening + lightning flash (Overworld weather only)
+    if g.w.dim == DIM_OVERWORLD && g.weather != 0u8 {
         let k: f32 = if g.weather == 2u8 { 0.42f32 } else { 0.68f32 }
         mut_sr = mut_sr * k; mut_sg = mut_sg * k; mut_sb = mut_sb * k
         if g.weather == 2u8 {
@@ -429,33 +561,43 @@ pub fn render_world(mut g: Game) needs { OpenGL32 } {
     }
     let fov = g.set_fov.to_f32() * (if g.sprint { 1.08f32 } else { 1.0f32 })
     gfx_begin_3d(mut g.gfx, ex, ey, ez, g.yaw, g.pitch, fov, far + 48.0f32, sr, sg, sb)
-    render_celestial(mut g, ex, ey, ez, sr, sg, sb, far)
+    if g.w.dim == DIM_OVERWORLD {
+        render_celestial(mut g, ex, ey, ez, sr, sg, sb, far)
+    } else if g.w.dim == DIM_END {
+        render_end_stars(ex, ey, ez, far)
+    }
     // chunks - opaque pass
     let maxd = far + 20.0f32
     let maxd2 = maxd * maxd
     let n = g.w.chunks.len()
     let i: u64 = 0u64
     while i < n {
-        if g.w.chunks[i].mesh.count > 0i32 {
+        if g.w.chunks[i].dim == g.w.dim && g.w.chunks[i].mesh.count > 0i32 {
             let cdx = (g.w.chunks[i].cx * 16i32 + 8i32).to_f32() - g.px
             let cdz = (g.w.chunks[i].cz * 16i32 + 8i32).to_f32() - g.pz
             if cdx * cdx + cdz * cdz <= maxd2 {
+                OpenGL32.gl_push_matrix()
+                OpenGL32.gl_translatef((g.w.chunks[i].cx * 16i32).to_f32(), 0.0f32, (g.w.chunks[i].cz * 16i32).to_f32())
                 gfx_draw_mesh(mut g.gfx, g.w.chunks[i].mesh, 0u8)
+                OpenGL32.gl_pop_matrix()
             }
         }
         i = i + 1u64
     }
     render_entities(mut g)
     red_render(mut g)
-    render_weather(mut g, ex, ey, ez)
+    if g.w.dim == DIM_OVERWORLD { render_weather(mut g, ex, ey, ez) }
     // translucent pass
     let j: u64 = 0u64
     while j < n {
-        if g.w.chunks[j].trans.count > 0i32 {
+        if g.w.chunks[j].dim == g.w.dim && g.w.chunks[j].trans.count > 0i32 {
             let cdx = (g.w.chunks[j].cx * 16i32 + 8i32).to_f32() - g.px
             let cdz = (g.w.chunks[j].cz * 16i32 + 8i32).to_f32() - g.pz
             if cdx * cdx + cdz * cdz <= maxd2 {
+                OpenGL32.gl_push_matrix()
+                OpenGL32.gl_translatef((g.w.chunks[j].cx * 16i32).to_f32(), 0.0f32, (g.w.chunks[j].cz * 16i32).to_f32())
                 gfx_draw_mesh(mut g.gfx, g.w.chunks[j].trans, 1u8)
+                OpenGL32.gl_pop_matrix()
             }
         }
         j = j + 1u64

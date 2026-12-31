@@ -168,11 +168,19 @@ pub const MOB_COW: u8 = 5
 pub const MOB_SHEEP: u8 = 6
 pub const MOB_CHICKEN: u8 = 7
 pub const MOB_VILLAGER: u8 = 8
-pub const MOB_KINDS: u64 = 9u64
+pub const MOB_BLAZE: u8 = 9
+pub const MOB_GHAST: u8 = 10
+pub const MOB_ZOMBIFIED_PIGLIN: u8 = 11
+pub const MOB_ENDERMAN: u8 = 12
+pub const MOB_WITHER_SKELETON: u8 = 13
+pub const MOB_MAGMA_CUBE: u8 = 14
+pub const MOB_PIGLIN: u8 = 15
+pub const MOB_KINDS: u64 = 16u64
 
 @derive(Copy)
 pub struct Mob {
     pub kind: u8
+    pub dim: u8
     pub x: f32
     pub y: f32
     pub z: f32
@@ -204,8 +212,15 @@ pub fn mob_name(kind: u8) -> str {
     if kind == MOB_PIG { return "pig" }
     if kind == MOB_COW { return "cow" }
     if kind == MOB_SHEEP { return "sheep" }
+    if kind == MOB_CHICKEN { return "chicken" }
     if kind == MOB_VILLAGER { return "villager" }
-    "chicken"
+    if kind == MOB_BLAZE { return "blaze" }
+    if kind == MOB_GHAST { return "ghast" }
+    if kind == MOB_ZOMBIFIED_PIGLIN { return "zombified_piglin" }
+    if kind == MOB_ENDERMAN { return "enderman" }
+    if kind == MOB_WITHER_SKELETON { return "wither_skeleton" }
+    if kind == MOB_MAGMA_CUBE { return "magma_cube" }
+    "piglin"
 }
 
 pub fn mob_hp(kind: u8) -> f32 {
@@ -217,6 +232,13 @@ pub fn mob_hp(kind: u8) -> f32 {
     if kind == MOB_COW { return 10.0f32 }
     if kind == MOB_SHEEP { return 8.0f32 }
     if kind == MOB_VILLAGER { return 20.0f32 }
+    if kind == MOB_BLAZE { return 20.0f32 }
+    if kind == MOB_GHAST { return 10.0f32 }
+    if kind == MOB_ZOMBIFIED_PIGLIN { return 20.0f32 }
+    if kind == MOB_ENDERMAN { return 40.0f32 }
+    if kind == MOB_WITHER_SKELETON { return 20.0f32 }
+    if kind == MOB_MAGMA_CUBE { return 16.0f32 }
+    if kind == MOB_PIGLIN { return 16.0f32 }
     4.0f32
 }
 
@@ -225,17 +247,27 @@ pub fn mob_dmg(kind: u8) -> f32 {
     if kind == MOB_SKELETON { return 3.0f32 }
     if kind == MOB_SPIDER { return 2.0f32 }
     if kind == MOB_CREEPER { return 12.0f32 }
+    if kind == MOB_BLAZE { return 5.0f32 }
+    if kind == MOB_GHAST { return 6.0f32 }
+    if kind == MOB_ZOMBIFIED_PIGLIN { return 5.0f32 }
+    if kind == MOB_ENDERMAN { return 7.0f32 }
+    if kind == MOB_WITHER_SKELETON { return 8.0f32 }
+    if kind == MOB_MAGMA_CUBE { return 4.0f32 }
+    if kind == MOB_PIGLIN { return 5.0f32 }
     0.0f32
 }
 
 pub fn mob_hostile(kind: u8) -> bool {
-    kind <= MOB_SPIDER
+    kind <= MOB_SPIDER || kind >= MOB_BLAZE
 }
 
 pub fn mob_width(kind: u8) -> f32 {
     if kind == MOB_SPIDER { return 1.3f32 }
     if kind == MOB_PIG || kind == MOB_COW || kind == MOB_SHEEP { return 0.85f32 }
     if kind == MOB_CHICKEN { return 0.45f32 }
+    if kind == MOB_GHAST { return 4.0f32 }
+    if kind == MOB_ENDERMAN { return 0.6f32 }
+    if kind == MOB_MAGMA_CUBE { return 1.2f32 }
     0.6f32
 }
 
@@ -248,6 +280,13 @@ pub fn mob_height(kind: u8) -> f32 {
     if kind == MOB_COW { return 1.35f32 }
     if kind == MOB_SHEEP { return 1.25f32 }
     if kind == MOB_VILLAGER { return 1.95f32 }
+    if kind == MOB_BLAZE { return 1.8f32 }
+    if kind == MOB_GHAST { return 4.0f32 }
+    if kind == MOB_ZOMBIFIED_PIGLIN { return 1.8f32 }
+    if kind == MOB_ENDERMAN { return 2.9f32 }
+    if kind == MOB_WITHER_SKELETON { return 2.4f32 }
+    if kind == MOB_MAGMA_CUBE { return 1.0f32 }
+    if kind == MOB_PIGLIN { return 1.8f32 }
     0.65f32
 }
 
@@ -256,6 +295,13 @@ pub fn mob_speed(kind: u8) -> f32 {
     if kind == MOB_SKELETON { return 2.2f32 }
     if kind == MOB_CREEPER { return 1.9f32 }
     if kind == MOB_SPIDER { return 2.7f32 }
+    if kind == MOB_BLAZE { return 2.2f32 }
+    if kind == MOB_GHAST { return 1.4f32 }
+    if kind == MOB_ZOMBIFIED_PIGLIN { return 2.4f32 }
+    if kind == MOB_ENDERMAN { return 3.4f32 }
+    if kind == MOB_WITHER_SKELETON { return 2.3f32 }
+    if kind == MOB_MAGMA_CUBE { return 1.6f32 }
+    if kind == MOB_PIGLIN { return 2.4f32 }
     1.1f32
 }
 
@@ -269,6 +315,13 @@ pub fn mob_color(kind: u8) -> (f32, f32, f32) {
     if kind == MOB_COW { return (0.36f32, 0.26f32, 0.20f32) }
     if kind == MOB_SHEEP { return (0.92f32, 0.92f32, 0.90f32) }
     if kind == MOB_VILLAGER { return (0.46f32, 0.30f32, 0.20f32) }
+    if kind == MOB_BLAZE { return (0.95f32, 0.72f32, 0.20f32) }
+    if kind == MOB_GHAST { return (0.94f32, 0.94f32, 0.94f32) }
+    if kind == MOB_ZOMBIFIED_PIGLIN { return (0.80f32, 0.52f32, 0.48f32) }
+    if kind == MOB_ENDERMAN { return (0.08f32, 0.06f32, 0.10f32) }
+    if kind == MOB_WITHER_SKELETON { return (0.16f32, 0.15f32, 0.16f32) }
+    if kind == MOB_MAGMA_CUBE { return (0.72f32, 0.24f32, 0.08f32) }
+    if kind == MOB_PIGLIN { return (0.86f32, 0.68f32, 0.52f32) }
     (0.94f32, 0.94f32, 0.90f32)
 }
 
@@ -281,13 +334,20 @@ pub fn mob_head_color(kind: u8) -> (f32, f32, f32) {
     if kind == MOB_COW { return (0.40f32, 0.30f32, 0.24f32) }
     if kind == MOB_SHEEP { return (0.60f32, 0.52f32, 0.46f32) }
     if kind == MOB_VILLAGER { return (0.82f32, 0.64f32, 0.50f32) }
+    if kind == MOB_BLAZE { return (0.98f32, 0.86f32, 0.32f32) }
+    if kind == MOB_GHAST { return (0.96f32, 0.96f32, 0.96f32) }
+    if kind == MOB_ZOMBIFIED_PIGLIN { return (0.86f32, 0.60f32, 0.56f32) }
+    if kind == MOB_ENDERMAN { return (0.05f32, 0.04f32, 0.06f32) }
+    if kind == MOB_WITHER_SKELETON { return (0.10f32, 0.10f32, 0.10f32) }
+    if kind == MOB_MAGMA_CUBE { return (0.95f32, 0.42f32, 0.10f32) }
+    if kind == MOB_PIGLIN { return (0.92f32, 0.74f32, 0.58f32) }
     (0.96f32, 0.96f32, 0.92f32)
 }
 
 pub fn mob_new(kind: u8, x: f32, y: f32, z: f32) -> Mob {
     let hp = mob_hp(kind)
     Mob {
-        kind, x, y, z, vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, yaw: 0.0f32,
+        kind, dim: 0u8, x, y, z, vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, yaw: 0.0f32,
         hp, max_hp: hp, on_ground: false, hurt_t: 0.0f32, attack_cd: 0.0f32,
         ai_t: 0.0f32, wander_x: 0.0f32, wander_z: 0.0f32, fuse: 0.0f32,
         panic: 0.0f32, burning: 0.0f32, prof: 0u8, vlvl: 0u8, vxp: 0i32,
@@ -381,9 +441,15 @@ pub fn mob_update(mut m: Mob, w: World, reg: Registry, px: f32, py: f32, pz: f32
     if mvx != 0.0f32 || mvz != 0.0f32 {
         m.yaw = atan2_deg(mvx, mvz)
     }
-    // gravity
-    m.vy = m.vy - 28.0f32 * dt
-    if m.vy < -55.0f32 { m.vy = -55.0f32 }
+    // gravity (ghasts hover)
+    if m.kind == MOB_GHAST {
+        m.vy = 0.0f32
+        if m.ai_t <= 0.0f32 { m.ai_t = 3.0f32; m.wander_x = -m.wander_x * 0.5f32; m.wander_z = -m.wander_z * 0.5f32 }
+        m.ai_t = m.ai_t - dt
+    } else {
+        m.vy = m.vy - 28.0f32 * dt
+        if m.vy < -55.0f32 { m.vy = -55.0f32 }
+    }
     // water: float up slowly
     let feet = world_get_block(w, floor_i32(m.x), floor_i32(m.y + 0.3f32), floor_i32(m.z))
     let in_water = feet == reg.b_water
@@ -415,6 +481,7 @@ pub fn mob_update(mut m: Mob, w: World, reg: Registry, px: f32, py: f32, pz: f32
 
 @derive(Copy)
 pub struct ItemEnt {
+    pub dim: u8
     pub x: f32
     pub y: f32
     pub z: f32
@@ -428,7 +495,7 @@ pub struct ItemEnt {
 }
 
 pub fn item_ent_new(x: f32, y: f32, z: f32, stack: Stack, vx: f32, vy: f32, vz: f32) -> ItemEnt {
-    ItemEnt { x, y, z, vx, vy, vz, stack, age: 0.0f32, pickup_delay: 0.5f32, on_ground: false }
+    ItemEnt { dim: 0u8, x, y, z, vx, vy, vz, stack, age: 0.0f32, pickup_delay: 0.5f32, on_ground: false }
 }
 
 pub fn item_ent_update(mut e: ItemEnt, w: World, reg: Registry, dt: f32) {

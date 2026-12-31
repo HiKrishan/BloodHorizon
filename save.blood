@@ -181,6 +181,10 @@ pub fn save_world(g: Game) -> bool needs { std.sys.Fs } {
     b.push_str("flying=${if g.flying { 1i32 } else { 0i32 }}\n")
     b.push_str("weather=${g.weather}\n")
     b.push_str("weather_t=${fmt_f32_1(g.weather_t)}\n")
+    b.push_str("dim=${g.w.dim}\n")
+    b.push_str("dragon_hp=${fmt_f32_1(g.dragon_hp)}\n")
+    b.push_str("dragon_alive=${if g.dragon_alive { 1i32 } else { 0i32 }}\n")
+    b.push_str("end_exit=${if g.end_exit { 1i32 } else { 0i32 }}\n")
     b.push_str("mined=${g.stats.mined}\n")
     b.push_str("placed=${g.stats.placed}\n")
     b.push_str("kills=${g.stats.kills}\n")
@@ -208,12 +212,9 @@ pub fn save_world(g: Game) -> bool needs { std.sys.Fs } {
         let k = g.w.edits[e].key
         let idx = g.w.edits[e].idx
         let id = g.w.edits[e].id
-        let cxl = (k >> 32u64).to_i64()
-        let cx = cxl.to_i32()
-        if cxl >= 0x80000000i64 { cx = (cxl - 0x100000000i64).to_i32() }
-        let czl = (k & 0xFFFFFFFFu64).to_i64()
-        let cz = czl.to_i32()
-        if czl >= 0x80000000i64 { cz = (czl - 0x100000000i64).to_i32() }
+        let edim = ckey_dim(k)
+        let cx = ckey_cx(k)
+        let cz = ckey_cz(k)
         let lx = (idx % 16u32).to_i32()
         let lz = ((idx / 16u32) % 16u32).to_i32()
         let yo = (idx / 256u32).to_i32()
@@ -223,7 +224,8 @@ pub fn save_world(g: Game) -> bool needs { std.sys.Fs } {
         eb.push_i64(wx.to_i64()); eb.push_str(" ")
         eb.push_i64(wy.to_i64()); eb.push_str(" ")
         eb.push_i64(wz.to_i64()); eb.push_str(" ")
-        eb.push_u64(id.to_u64()); eb.push_str("\n")
+        eb.push_u64(id.to_u64()); eb.push_str(" ")
+        eb.push_u64(edim.to_u64()); eb.push_str("\n")
         e = e + 1u64
     }
     if !write_bytes("${dir}/edits.txt", eb.into_vec()) { return false }
@@ -256,7 +258,7 @@ pub fn save_world(g: Game) -> bool needs { std.sys.Fs } {
     while m < g.mobs.len() {
         let mo = g.mobs[m]
         mb.push_u64(mo.kind.to_u64()); mb.push_str(" ")
-        mb.push_str("${fmt_f32_2(mo.x)} ${fmt_f32_2(mo.y)} ${fmt_f32_2(mo.z)} ${fmt_f32_1(mo.hp)} ${mo.prof} ${mo.vlvl} ${mo.vxp}\n")
+        mb.push_str("${fmt_f32_2(mo.x)} ${fmt_f32_2(mo.y)} ${fmt_f32_2(mo.z)} ${fmt_f32_1(mo.hp)} ${mo.prof} ${mo.vlvl} ${mo.vxp} ${mo.dim}\n")
         m = m + 1u64
     }
     if !write_bytes("${dir}/mobs.txt", mb.into_vec()) { return false }
@@ -265,7 +267,7 @@ pub fn save_world(g: Game) -> bool needs { std.sys.Fs } {
     let t: u64 = 0u64
     while t < g.items.len() {
         let it = g.items[t]
-        ib.push_str("${fmt_f32_2(it.x)} ${fmt_f32_2(it.y)} ${fmt_f32_2(it.z)} ${it.stack.item} ${it.stack.count} ${it.stack.dmg}\n")
+        ib.push_str("${fmt_f32_2(it.x)} ${fmt_f32_2(it.y)} ${fmt_f32_2(it.z)} ${it.stack.item} ${it.stack.count} ${it.stack.dmg} ${it.dim}\n")
         t = t + 1u64
     }
     let items_ok = write_bytes("${dir}/items.txt", ib.into_vec())
@@ -274,10 +276,21 @@ pub fn save_world(g: Game) -> bool needs { std.sys.Fs } {
     let ri: u64 = 0u64
     while ri < g.red.len() {
         let rc = g.red[ri]
-        rb.push_str("${rc.x} ${rc.y} ${rc.z} ${rc.kind} ${rc.power} ${if rc.on { 1i32 } else { 0i32 }} ${fmt_f32_2(rc.t)} ${rc.dir} ${rc.meta}\n")
+        rb.push_str("${rc.dim} ${rc.x} ${rc.y} ${rc.z} ${rc.kind} ${rc.power} ${if rc.on { 1i32 } else { 0i32 }} ${fmt_f32_2(rc.t)} ${rc.dir} ${rc.meta}\n")
         ri = ri + 1u64
     }
     let red_ok = write_bytes("${dir}/redstone.txt", rb.into_vec())
+    // end portal frames already filled with eyes
+    let xb = std.bytes.Bytes.with_capacity(128u64)
+    let xi: u64 = 0u64
+    while xi < g.end_eyes.len() {
+        let pk = g.end_eyes[xi]
+        let xyz = pkey_unpack(pk)
+        xb.push_str("${xyz.0} ${xyz.1} ${xyz.2}\n")
+        xi = xi + 1u64
+    }
+    let _ = write_bytes("${dir}/endportal.txt", xb.into_vec())
+    let _ = adv_save(g)
     items_ok && red_ok
 }
 
@@ -304,6 +317,14 @@ pub fn reset_world_state(mut g: Game, name: str, disp: str, seed: u64) {
     g.red_dirty = false
     g.trade_mob = -1i64
     g.trade_scroll = 0i32
+    g.portal_t = 0.0f32
+    g.portal_cd = 0.0f32
+    g.end_eyes = Vec.new<u64>()
+    g.dragon_x = 0.0f32; g.dragon_y = 82.0f32; g.dragon_z = 0.0f32; g.dragon_yaw = 0.0f32
+    g.dragon_hp = 200.0f32; g.dragon_alive = true; g.dragon_t = 0.0f32; g.dragon_phase = 0i32
+    g.dragon_anim = 0.0f32; g.dragon_death_t = 0.0f32; g.end_exit = false
+    g.adv_done = Vec.filled<bool>(ADV_COUNT, false)
+    g.adv_toast = -1i64; g.adv_toast_t = 0.0f32; g.adv_toast_goal = false; g.adv_t = 0.0f32
     g.air = 15.0f32
     g.fall_start_y = 90.0f32
     g.mine_active = false
@@ -375,6 +396,14 @@ pub fn load_world(mut g: Game, name: str) -> bool needs { std.sys.Fs } {
     g.flying = kv_i64(txt, "flying=", 0i64) != 0i64 && (lgm == GM_CREATIVE || lgm == GM_SPECTATOR)
     g.weather = clamp_i32(kv_i64(txt, "weather=", 0i64).to_i32(), 0i32, 2i32).to_u8()
     g.weather_t = kv_f32(txt, "weather_t=", 600.0f32)
+    g.w.dim = clamp_i32(kv_i64(txt, "dim=", 0i64).to_i32(), 0i32, 2i32).to_u8()
+    g.dragon_hp = kv_f32(txt, "dragon_hp=", 200.0f32)
+    g.dragon_alive = kv_i64(txt, "dragon_alive=", 1i64) != 0i64
+    g.end_exit = kv_i64(txt, "end_exit=", 0i64) != 0i64
+    if !g.end_exit && (g.w.dim == DIM_END || kv_i64(txt, "dim=", 0i64) != 0i64) && !g.dragon_alive {
+        // a finished dragon stays finished: the exit portal is rebuilt at the centre
+        g.end_exit = true
+    }
     g.stats.mined = kv_u64(txt, "mined=", 0u64)
     g.stats.placed = kv_u64(txt, "placed=", 0u64)
     g.stats.kills = kv_u64(txt, "kills=", 0u64)
@@ -436,7 +465,11 @@ pub fn load_world(mut g: Game, name: str) -> bool needs { std.sys.Fs } {
                 let y = pi32(parts[1], -1000i32)
                 let z = pi32(parts[2], 0i32)
                 let id = pu16(parts[3], 0u16)
+                let edim: u8 = if parts.len() >= 5u64 { (std.num.parse_u64(parts[4]) ?? 0u64).to_u8() } else { 0u8 }
+                let save_dim = g.w.dim
+                g.w.dim = edim
                 world_record_edit(mut g.w, x, y, z, id)
+                g.w.dim = save_dim
             }
         }
         ei = ei + 1u64
@@ -484,6 +517,10 @@ pub fn load_world(mut g: Game, name: str) -> bool needs { std.sys.Fs } {
                         m.vlvl = (std.num.parse_u64(parts[6]) ?? 0u64).to_u8()
                         m.vxp = (std.num.parse_i64(parts[7]) ?? 0i64).to_i32()
                     }
+                    if parts.len() >= 9u64 {
+                        m.dim = (std.num.parse_u64(parts[8]) ?? 0u64).to_u8()
+                    }
+                    m.dim = clamp_i32(m.dim.to_i32(), 0i32, 2i32).to_u8()
                     if m.hp > 0.0f32 { g.mobs.push(m) }
                 }
             }
@@ -503,6 +540,9 @@ pub fn load_world(mut g: Game, name: str) -> bool needs { std.sys.Fs } {
                 if st.item != 0u16 && st.count > 0u16 {
                     let e = item_ent_new(pf32(parts[0], 0.0f32), pf32(parts[1], 80.0f32), pf32(parts[2], 0.0f32), st, 0.0f32, 0.0f32, 0.0f32)
                     e.pickup_delay = 0.0f32
+                    if parts.len() >= 7u64 {
+                        e.dim = clamp_i32((std.num.parse_u64(parts[6]) ?? 0u64).to_i32(), 0i32, 2i32).to_u8()
+                    }
                     g.items.push(e)
                 }
             }
@@ -518,8 +558,23 @@ pub fn load_world(mut g: Game, name: str) -> bool needs { std.sys.Fs } {
         let ln = rlines[ri]
         if ln.len() > 0u64 {
             let parts = ln.split(" ")
-            if parts.len() >= 9u64 {
+            if parts.len() >= 10u64 {
                 let rc = RedCell {
+                    dim: (std.num.parse_u64(parts[0]) ?? 0u64).to_u8(),
+                    x: (std.num.parse_i64(parts[1]) ?? 0i64).to_i32(),
+                    y: (std.num.parse_i64(parts[2]) ?? 0i64).to_i32(),
+                    z: (std.num.parse_i64(parts[3]) ?? 0i64).to_i32(),
+                    kind: (std.num.parse_u64(parts[4]) ?? 0u64).to_u8(),
+                    power: (std.num.parse_u64(parts[5]) ?? 0u64).to_u8(),
+                    on: (std.num.parse_u64(parts[6]) ?? 0u64) != 0u64,
+                    t: pf32(parts[7], 0.0f32),
+                    dir: (std.num.parse_u64(parts[8]) ?? 0u64).to_u8(),
+                    meta: (std.num.parse_u64(parts[9]) ?? 1u64).to_u8(),
+                }
+                g.red.push(rc)
+            } else if parts.len() >= 9u64 {
+                let rc = RedCell {
+                    dim: 0u8,
                     x: (std.num.parse_i64(parts[0]) ?? 0i64).to_i32(),
                     y: (std.num.parse_i64(parts[1]) ?? 0i64).to_i32(),
                     z: (std.num.parse_i64(parts[2]) ?? 0i64).to_i32(),
@@ -536,5 +591,23 @@ pub fn load_world(mut g: Game, name: str) -> bool needs { std.sys.Fs } {
         ri = ri + 1u64
     }
     g.red_dirty = true
+    // filled end portal frames
+    let xt = read_text_opt("${dir}/endportal.txt")
+    let xlines = xt.lines()
+    let xi: u64 = 0u64
+    while xi < xlines.len() {
+        let ln = xlines[xi]
+        if ln.len() > 0u64 {
+            let parts = ln.split(" ")
+            if parts.len() >= 3u64 {
+                let x = pi32(parts[0], 0i32)
+                let y = pi32(parts[1], 0i32)
+                let z = pi32(parts[2], 0i32)
+                g.end_eyes.push(pkey(x, y, z))
+            }
+        }
+        xi = xi + 1u64
+    }
+    adv_load(mut g)
     true
 }

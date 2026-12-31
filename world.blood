@@ -1,4 +1,4 @@
-// world.blood - chunk storage, deterministic terrain generation, lighting and meshing.
+﻿// world.blood - chunk storage, deterministic terrain generation, lighting and meshing.
 //
 // World height is -64..319 (384 blocks), matching Minecraft 26.3. Chunks are 16x384x16.
 // Terrain is a pure function of (seed, x, z) plus a deterministic per-chunk feature pass, so a
@@ -22,6 +22,11 @@ pub const B_JUNGLE: u8 = 8
 pub const B_MOUNTAINS: u8 = 9
 pub const B_SWAMP: u8 = 10
 pub const B_DEEP_OCEAN: u8 = 11
+
+// dimensions
+pub const DIM_OVERWORLD: u8 = 0
+pub const DIM_NETHER: u8 = 1
+pub const DIM_END: u8 = 2
 
 @derive(Copy)
 pub struct Palette {
@@ -205,6 +210,7 @@ fn biome_tint(b: u8) -> (f32, f32, f32) {
 pub struct Chunk {
     pub cx: i32
     pub cz: i32
+    pub dim: u8
     pub blocks: Vec<u16>
     pub light: Vec<u8>
     pub biomes: Vec<u8>
@@ -223,6 +229,7 @@ pub struct EditRec {
 
 pub struct World {
     pub seed: u64
+    pub dim: u8
     pub pal: Palette
     pub chunks: Vec<Chunk>
     pub chunk_idx: Map<u64, u32>
@@ -235,8 +242,23 @@ pub struct World {
     pub mc_idx: Map<u64, u32>
 }
 
-pub fn ckey(cx: i32, cz: i32) -> u64 {
-    ((cx.to_i64().to_u64() & 0xFFFFFFFFu64) << 32u64) | (cz.to_i64().to_u64() & 0xFFFFFFFFu64)
+/// Chunk key: 4-bit dimension, 30-bit signed x, 30-bit signed z.
+pub fn ckey(dim: u8, cx: i32, cz: i32) -> u64 {
+    (dim.to_u64() << 60u64) | ((cx.to_i64().to_u64() & 0x3FFFFFFFu64) << 30u64) | (cz.to_i64().to_u64() & 0x3FFFFFFFu64)
+}
+
+pub fn ckey_dim(key: u64) -> u8 {
+    (key >> 60u64).to_u8()
+}
+
+pub fn ckey_cx(key: u64) -> i32 {
+    let v = ((key >> 30u64) & 0x3FFFFFFFu64).to_i64()
+    if v >= 0x20000000i64 { (v - 0x40000000i64).to_i32() } else { v.to_i32() }
+}
+
+pub fn ckey_cz(key: u64) -> i32 {
+    let v = (key & 0x3FFFFFFFu64).to_i64()
+    if v >= 0x20000000i64 { (v - 0x40000000i64).to_i32() } else { v.to_i32() }
 }
 
 @overflow(wrap)
@@ -261,6 +283,7 @@ pub fn pkey_unpack(k: u64) -> (i32, i32, i32) {
 pub fn world_new(seed: u64, reg: Registry) -> World {
     World {
         seed,
+        dim: DIM_OVERWORLD,
         pal: palette_new(reg),
         chunks: Vec.new<Chunk>(),
         chunk_idx: Map.new<u64, u32>(),
@@ -273,26 +296,26 @@ pub fn world_new(seed: u64, reg: Registry) -> World {
     }
 }
 
-fn chunk_new(cx: i32, cz: i32) -> Chunk {
+fn chunk_new(cx: i32, cz: i32, dim: u8) -> Chunk {
     let blocks = Vec.filled<u16>(98304u64, 0u16)
     let light = Vec.filled<u8>(98304u64, 0u8)
     let biomes = Vec.filled<u8>(256u64, B_PLAINS)
     Chunk {
-        cx, cz, blocks, light, biomes,
+        cx, cz, dim, blocks, light, biomes,
         mesh: mesh_new(), trans: mesh_new(),
         dirty: true, max_yo: 0i32, generated: true,
     }
 }
 
 pub fn world_find_chunk(w: World, cx: i32, cz: i32) -> i64 {
-    if w.chunk_idx.lookup(ckey(cx, cz)) is .Some(v) { v.to_i64() } else { -1i64 }
+    if w.chunk_idx.lookup(ckey(w.dim, cx, cz)) is .Some(v) { v.to_i64() } else { -1i64 }
 }
 
 // ---------------------------------------------------------------- imported Minecraft chunks
 
 pub fn world_import_index(w: World, cx: i32, cz: i32) -> i64 {
-    if w.mc_data.len() == 0u64 { return -1i64 }
-    if w.mc_idx.lookup(ckey(cx, cz)) is .Some(v) { v.to_i64() } else { -1i64 }
+    if w.mc_data.len() == 0u64 || w.dim != DIM_OVERWORLD { return -1i64 }
+    if w.mc_idx.lookup(ckey(DIM_OVERWORLD, cx, cz)) is .Some(v) { v.to_i64() } else { -1i64 }
 }
 
 /// Loads the Minecraft import side file (mcchunks.bin) into memory, if present.
@@ -318,7 +341,7 @@ pub fn world_load_imports(mut w: World, path: str) needs { std.sys.Fs } {
         let c2 = data[off + 6u64].to_u32()
         let c3 = data[off + 7u64].to_u32()
         let cz = (c0 | (c1 << 8u32) | (c2 << 16u32) | (c3 << 24u32)).to_i32()
-        w.mc_idx.insert(ckey(cx, cz), r.to_u32())
+        w.mc_idx.insert(ckey(DIM_OVERWORLD, cx, cz), r.to_u32())
         r = r + 1u64
     }
     w.mc_data = data
@@ -326,7 +349,7 @@ pub fn world_load_imports(mut w: World, path: str) needs { std.sys.Fs } {
 
 /// Builds a chunk from an imported Minecraft chunk record (r = record index in mc_data).
 fn chunk_from_import(w: World, reg: Registry, cx: i32, cz: i32, r: i64) -> Chunk {
-    let c = chunk_new(cx, cz)
+    let c = chunk_new(cx, cz, DIM_OVERWORLD)
     let d = w.mc_data
     let base = 4u64 + r.to_u64() * 196616u64 + 8u64
     let i: u64 = 0u64
@@ -351,7 +374,7 @@ fn chunk_from_import(w: World, reg: Registry, cx: i32, cz: i32, r: i64) -> Chunk
         z = z + 1i32
     }
     // player edits recorded after import are applied on top
-    let key = ckey(cx, cz)
+    let key = ckey(DIM_OVERWORLD, cx, cz)
     let ei: u64 = 0u64
     while ei < w.edits.len() {
         if w.edits[ei].key == key {
@@ -409,7 +432,7 @@ pub fn world_get_light(w: World, x: i32, y: i32, z: i32) -> u8 {
 }
 
 pub fn world_ensure_chunk(mut w: World, reg: Registry, cx: i32, cz: i32) -> i64 {
-    let key = ckey(cx, cz)
+    let key = ckey(w.dim, cx, cz)
     if w.chunk_idx.lookup(key) is .Some(v) { return v.to_i64() }
     let imp = world_import_index(w, cx, cz)
     let c = if imp >= 0i64 { chunk_from_import(w, reg, cx, cz, imp) } else { generate_chunk(w, reg, cx, cz) }
@@ -429,7 +452,7 @@ pub fn world_record_edit(mut w: World, x: i32, y: i32, z: i32, id: u16) {
     if y < -64i32 || y > 319i32 { return }
     let cx = floor_div(x, 16i32)
     let cz = floor_div(z, 16i32)
-    let key = ckey(cx, cz)
+    let key = ckey(w.dim, cx, cz)
     let lx = x - cx * 16i32
     let lz = z - cz * 16i32
     let yo = y + 64i32
@@ -667,9 +690,11 @@ fn tree_kind(tb: u8, r1: u64) -> u8 {
 
 @overflow(wrap)
 fn generate_chunk(w: World, reg: Registry, cx: i32, cz: i32) -> Chunk {
+    if w.dim == DIM_NETHER { return generate_nether(w, reg, cx, cz) }
+    if w.dim == DIM_END { return generate_end(w, reg, cx, cz) }
     let pal = w.pal
     let seed = w.seed
-    let c = chunk_new(cx, cz)
+    let c = chunk_new(cx, cz, DIM_OVERWORLD)
     let heights = Vec.filled<i32>(256u64, SEA_LEVEL)
     let biomes = Vec.filled<u8>(256u64, B_PLAINS)
     let z: i32 = 0i32
@@ -898,7 +923,7 @@ fn generate_chunk(w: World, reg: Registry, cx: i32, cz: i32) -> Chunk {
         z4 = z4 + 1i32
     }
     // ---- apply player edits recorded for this chunk
-    let key = ckey(cx, cz)
+    let key = ckey(DIM_OVERWORLD, cx, cz)
     let ei: u64 = 0u64
     while ei < w.edits.len() {
         if w.edits[ei].key == key {
@@ -928,6 +953,335 @@ fn generate_chunk(w: World, reg: Registry, cx: i32, cz: i32) -> Chunk {
     }
     c.max_yo = top_yo
     // ---- lighting
+    recompute_chunk_light(mut c, reg)
+    c
+}
+
+// ---------------------------------------------------------------- nether generation
+
+/// Applies recorded player edits for the chunk the generator is building.
+fn apply_edits(mut c: Chunk, w: World) {
+    let key = ckey(c.dim, c.cx, c.cz)
+    let ei: u64 = 0u64
+    while ei < w.edits.len() {
+        if w.edits[ei].key == key {
+            let bi = w.edits[ei].idx.to_u64()
+            if bi < 98304u64 { c.blocks[bi] = w.edits[ei].id }
+        }
+        ei = ei + 1u64
+    }
+}
+
+fn scan_top(mut c: Chunk) {
+    let top: i32 = 0i32
+    let sx: i32 = 0i32
+    while sx < 16i32 {
+        let sz: i32 = 0i32
+        while sz < 16i32 {
+            let sy: i32 = WORLD_H - 1i32
+            while sy >= 0i32 {
+                let bi = (sy.to_u64() * 256u64) + (sz.to_u64() * 16u64) + sx.to_u64()
+                if c.blocks[bi] != 0u16 {
+                    if sy > top { top = sy }
+                    break
+                }
+                sy = sy - 1i32
+            }
+            sz = sz + 1i32
+        }
+        sx = sx + 1i32
+    }
+    c.max_yo = top
+}
+
+/// Nether: netherrack body y 0..127, lava sea below y=31, ceiling at y~120,
+/// 3D-noise caves and floating shelves, themed floor (crimson/warped forests,
+/// soul sand valleys, basalt deltas), glowstone under the ceiling, ores, magma.
+@overflow(wrap)
+fn generate_nether(w: World, reg: Registry, cx: i32, cz: i32) -> Chunk {
+    let c = chunk_new(cx, cz, DIM_NETHER)
+    let seed = w.seed
+    let air = 0u16
+    let bedrock = pal_id(reg, "bedrock")
+    let netherrack = pal_id(reg, "netherrack")
+    let soul_sand = pal_id(reg, "soul_sand")
+    let soul_soil = pal_id(reg, "soul_soil")
+    let basalt = pal_id(reg, "basalt")
+    let blackstone = pal_id(reg, "blackstone")
+    let gravel = pal_id(reg, "gravel")
+    let lava = pal_id(reg, "lava")
+    let glowstone = pal_id(reg, "glowstone")
+    let quartz_ore = pal_id(reg, "nether_quartz_ore")
+    let gold_ore = pal_id(reg, "nether_gold_ore")
+    let debris = pal_id(reg, "ancient_debris")
+    let magma = pal_id(reg, "magma_block")
+    let shroomlight = pal_id(reg, "shroomlight")
+    let crimson_nylium = pal_id(reg, "crimson_nylium")
+    let warped_nylium = pal_id(reg, "warped_nylium")
+    let crimson_wart = pal_id(reg, "nether_wart_block")
+    let warped_wart = pal_id(reg, "warped_wart_block")
+    let crimson_fungus = pal_id(reg, "crimson_fungus")
+    let warped_fungus = pal_id(reg, "warped_fungus")
+    let nether_sprouts = pal_id(reg, "nether_sprouts")
+    let crying_obsidian = pal_id(reg, "crying_obsidian")
+    let blocks = c.blocks
+    let lx: i32 = 0i32
+    while lx < 16i32 {
+        let lz: i32 = 0i32
+        while lz < 16i32 {
+            let wx = cx * 16i32 + lx
+            let wz = cz * 16i32 + lz
+            // 0 soul valley, 1 crimson forest, 2 warped forest, 3 basalt deltas
+            let th = fbm2(seed ^ 0x51F0A2u64, wx.to_f32() * 0.0085f32, wz.to_f32() * 0.0085f32, 2i32)
+            let theme: u8 = 0u8
+            if th < -0.20f32 { theme = 0u8 }
+            else if th < 0.02f32 { theme = 1u8 }
+            else if th < 0.24f32 { theme = 2u8 }
+            else { theme = 3u8 }
+            // terrain shell heights
+            let fnoise = fbm2(seed ^ 0x77A11u64, wx.to_f32() * 0.028f32, wz.to_f32() * 0.028f32, 3i32)
+            let floor_h = 31i32 + (fnoise * 9.0f32).to_i32()
+            let cnoise = fbm2(seed ^ 0xC0CE1u64, wx.to_f32() * 0.022f32, wz.to_f32() * 0.022f32, 2i32)
+            let ceil_h = 119i32 + (cnoise * 5.0f32).to_i32()
+            c.biomes[(lz * 16i32 + lx).to_u64()] = theme
+            let y: i32 = 0i32
+            while y < 128i32 {
+                let id = air
+                if y == 0i32 || y == 127i32 {
+                    id = bedrock
+                } else if (y == 1i32 || y == 126i32) && (hash3d(wx, y, wz, seed ^ 0xBED222u64) & 1u64) == 0u64 {
+                    id = bedrock
+                } else {
+                    let solid = y < floor_h || y > ceil_h
+                    if !solid && y > floor_h + 4i32 && y < ceil_h - 3i32 {
+                        // floating shelves / pillars
+                        let s = noise3(seed ^ 0x5E1Fu64, wx.to_f32() * 0.045f32, y.to_f32() * 0.07f32, wz.to_f32() * 0.045f32)
+                        if s > 0.50f32 { solid = true }
+                    }
+                    if solid {
+                        // caves punched through the solid shell
+                        let n = noise3(seed ^ 0xCA7E5u64, wx.to_f32() * 0.055f32, y.to_f32() * 0.085f32, wz.to_f32() * 0.055f32)
+                        let n2 = noise3(seed ^ 0xCA7E5u64 + 97u64, wx.to_f32() * 0.11f32, y.to_f32() * 0.17f32, wz.to_f32() * 0.11f32)
+                        if n + n2 * 0.45f32 > 0.46f32 { solid = false }
+                    }
+                    if solid {
+                        id = netherrack
+                        if y < 5i32 && y > 0i32 && (hash3d(wx, y, wz, seed ^ 0x0B55u64) & 3u64) != 0u64 { id = basalt }
+                        // surface dressing on the walkable floor
+                        if y == floor_h {
+                            if theme == 0u8 {
+                                let hs = hash2d(wx, wz, seed ^ 0x50A1u64) & 7u64
+                                id = if hs < 4u64 { soul_sand } else if hs < 7u64 { soul_soil } else { gravel }
+                            } else if theme == 1u8 {
+                                let hs = hash2d(wx, wz, seed ^ 0xC1F0u64) & 7u64
+                                id = if hs < 5u64 { crimson_nylium } else if hs < 7u64 { crimson_wart } else { netherrack }
+                            } else if theme == 2u8 {
+                                let hs = hash2d(wx, wz, seed ^ 0x2A2Fu64) & 7u64
+                                id = if hs < 5u64 { warped_nylium } else if hs < 7u64 { warped_wart } else { netherrack }
+                            } else {
+                                let hs = hash2d(wx, wz, seed ^ 0xBA5Au64) & 7u64
+                                id = if hs < 3u64 { basalt } else if hs < 5u64 { blackstone } else if hs < 6u64 { gravel } else { netherrack }
+                            }
+                        } else if y == ceil_h {
+                            if theme == 3u8 { id = blackstone }
+                        }
+                        // ores and magma in the body
+                        if id == netherrack {
+                            let h = hash3d(wx, y, wz, seed ^ 0x0FE5u64) % 200u64
+                            if h < 5u64 { id = quartz_ore }
+                            else if h < 8u64 && y > 8i32 && y < 110i32 { id = gold_ore }
+                            else if h == 8u64 && y >= 8i32 && y <= 24i32 && (hash3d(wx, y, wz, seed ^ 0xDEB1u64) & 7u64) == 0u64 { id = debris }
+                            else if y <= 34i32 && h >= 190u64 { id = magma }
+                            else if y >= 86i32 && h >= 197u64 && h <= 199u64 { id = netherrack }
+                        }
+                        // crying obsidian pockets
+                        if id == blackstone && y < 60i32 && (hash3d(wx, y, wz, seed ^ 0xC2E1u64) % 90u64) == 0u64 { id = crying_obsidian }
+                    } else if y <= 31i32 {
+                        id = lava
+                    }
+                }
+                let bi = (y.to_u64() * 256u64) + (lz.to_u64() * 16u64) + lx.to_u64()
+                blocks[bi] = id
+                y = y + 1i32
+            }
+            // glowstone clusters hanging from the ceiling
+            let gh = hash2d(wx, wz, seed ^ 0x6100u64)
+            if (gh % 23u64) == 0u64 {
+                let len = 1i32 + ((gh >> 8u64) % 3u64).to_i32()
+                let gx0 = if (gh & 1u64) == 0u64 { 1i32 } else { 0i32 }
+                let gz0 = if ((gh >> 1u64) & 1u64) == 0u64 { 1i32 } else { 0i32 }
+                let k: i32 = 0i32
+                while k < len {
+                    let gy = ceil_h - 1i32 - k
+                    if gy > 4i32 {
+                        let bi = (gy.to_u64() * 256u64) + (lz.to_u64() * 16u64) + lx.to_u64()
+                        if blocks[bi] == air { blocks[bi] = glowstone }
+                    }
+                    k = k + 1i32
+                }
+                // a small skirt around the top block
+                let gy = ceil_h - 2i32
+                if gy > 4i32 {
+                    let ddx: i32 = if gx0 == 1i32 { 1i32 } else { -1i32 }
+                    let ddz: i32 = if gz0 == 1i32 { 1i32 } else { -1i32 }
+                    if lx + ddx >= 0i32 && lx + ddx < 16i32 {
+                        let bi = (gy.to_u64() * 256u64) + (lz.to_u64() * 16u64) + (lx + ddx).to_u64()
+                        if blocks[bi] == air { blocks[bi] = glowstone }
+                    }
+                    if lz + ddz >= 0i32 && lz + ddz < 16i32 {
+                        let bi = (gy.to_u64() * 256u64) + ((lz + ddz).to_u64() * 16u64) + lx.to_u64()
+                        if blocks[bi] == air { blocks[bi] = glowstone }
+                    }
+                }
+            }
+            // floor plants
+            let fy = floor_h + 1i32
+            let bi = (fy.to_u64() * 256u64) + (lz.to_u64() * 16u64) + lx.to_u64()
+            if fy > 1i32 && fy < 126i32 && blocks[bi] == air {
+                let below = blocks[bi - 256u64]
+                let ph = hash2d(wx, wz, seed ^ 0xF10Au64) % 20u64
+                if ph == 0u64 {
+                    if below == crimson_nylium { blocks[bi] = crimson_fungus }
+                    else if below == warped_nylium { blocks[bi] = warped_fungus }
+                } else if ph == 1u64 && (below == crimson_nylium || below == warped_nylium || below == soul_sand || below == soul_soil) {
+                    blocks[bi] = nether_sprouts
+                }
+            }
+            // shroomlights in the wart patches
+            if theme == 1u8 || theme == 2u8 {
+                let bi2 = (floor_h.to_u64() * 256u64) + (lz.to_u64() * 16u64) + lx.to_u64()
+                if (blocks[bi2] == crimson_wart || blocks[bi2] == warped_wart) && (hash2d(wx, wz, seed ^ 0x5400u64) % 11u64) == 0u64 {
+                    blocks[bi2] = shroomlight
+                }
+            }
+            lz = lz + 1i32
+        }
+        lx = lx + 1i32
+    }
+    c.blocks = blocks
+    apply_edits(mut c, w)
+    scan_top(mut c)
+    recompute_chunk_light(mut c, reg)
+    c
+}
+
+// ---------------------------------------------------------------- end generation
+
+/// End: floating end-stone island around origin, obsidian pillars in a ring,
+/// bedrock exit portal structure at the centre. No weather, no sun.
+@overflow(wrap)
+fn generate_end(w: World, reg: Registry, cx: i32, cz: i32) -> Chunk {
+    let c = chunk_new(cx, cz, DIM_END)
+    let seed = w.seed
+    let air = 0u16
+    let end_stone = pal_id(reg, "end_stone")
+    let obsidian = pal_id(reg, "obsidian")
+    let bedrock = pal_id(reg, "bedrock")
+    let blocks = c.blocks
+    let lx: i32 = 0i32
+    while lx < 16i32 {
+        let lz: i32 = 0i32
+        while lz < 16i32 {
+            let wx = cx * 16i32 + lx
+            let wz = cz * 16i32 + lz
+            let d = std.f32.sqrt((wx * wx + wz * wz).to_f32())
+            let edge = 84.0f32 + fbm2(seed ^ 0xE0D1u64, wx.to_f32() * 0.018f32, wz.to_f32() * 0.018f32, 2i32) * 15.0f32
+            if d < edge {
+                let top = 64.0f32 + fbm2(seed ^ 0xE2D1u64, wx.to_f32() * 0.03f32, wz.to_f32() * 0.03f32, 3i32) * 4.5f32
+                if d > edge - 14.0f32 { top = top - (d - (edge - 14.0f32)) * 1.4f32 }
+                if d < 9.0f32 { top = 66.0f32 }
+                let ti = floor_i32(top)
+                let k = clamp_f32(1.0f32 - (d / edge) * (d / edge), 0.0f32, 1.0f32)
+                let thick = 5.0f32 + k * 36.0f32
+                let bi_y = ti - thick.to_i32()
+                let y = bi_y
+                while y <= ti {
+                    if y >= -64i32 && y < 320i32 {
+                        let yo = y + 64i32
+                        let bi = (yo.to_u64() * 256u64) + (lz.to_u64() * 16u64) + lx.to_u64()
+                        blocks[bi] = end_stone
+                    }
+                    y = y + 1i32
+                }
+                c.biomes[(lz * 16i32 + lx).to_u64()] = 0u8
+            }
+            lz = lz + 1i32
+        }
+        lx = lx + 1i32
+    }
+    // ten obsidian pillars in a ring (spire heights 18..31)
+    let pi: i32 = 0i32
+    while pi < 10i32 {
+        let ang = (pi.to_f32() * 0.62831853f32) + 0.31f32
+        let px = floor_i32(29.0f32 * std.f32.cos(ang))
+        let pz = floor_i32(29.0f32 * std.f32.sin(ang))
+        let ph = 18i32 + ((pi * 7i32) % 13i32)
+        let dx: i32 = -1i32
+        while dx <= 1i32 {
+            let dz: i32 = -1i32
+            while dz <= 1i32 {
+                let wx = px + dx
+                let wz = pz + dz
+                if wx >= cx * 16i32 && wx < cx * 16i32 + 16i32 && wz >= cz * 16i32 && wz < cz * 16i32 + 16i32 {
+                    let llx = wx - cx * 16i32
+                    let llz = wz - cz * 16i32
+                    let corner = (dx == -1i32 || dx == 1i32) && (dz == -1i32 || dz == 1i32)
+                    if !corner {
+                        let y: i32 = 58i32
+                        while y <= 66i32 + ph {
+                            let yo = y + 64i32
+                            blocks[(yo.to_u64() * 256u64) + (llz.to_u64() * 16u64) + llx.to_u64()] = obsidian
+                            y = y + 1i32
+                        }
+                        // iron bars caged crystal base on top of the pillar
+                        let ty = 67i32 + ph
+                        if ty < 318i32 {
+                            blocks[(ty.to_u64() * 256u64) + (llz.to_u64() * 16u64) + llx.to_u64()] = bedrock
+                        }
+                    }
+                }
+                dz = dz + 1i32
+            }
+            dx = dx + 1i32
+        }
+        pi = pi + 1i32
+    }
+    // centre exit-portal structure at y=66: 5x5 bedrock ring, 3x3 portal well, 2-block pillar
+    let sxw: i32 = -2i32
+    while sxw <= 2i32 {
+        let szw: i32 = -2i32
+        while szw <= 2i32 {
+            let wx = sxw
+            let wz = szw
+            if wx >= cx * 16i32 && wx < cx * 16i32 + 16i32 && wz >= cz * 16i32 && wz < cz * 16i32 + 16i32 {
+                let llx = wx - cx * 16i32
+                let llz = wz - cz * 16i32
+                let is_ring = (sxw == -2i32 || sxw == 2i32) && (szw == -2i32 || szw == 2i32)
+                if !is_ring {
+                    let rim = sxw == -2i32 || sxw == 2i32 || szw == -2i32 || szw == 2i32
+                    let yo66 = 66i32 + 64i32
+                    let bi66 = (yo66.to_u64() * 256u64) + (llz.to_u64() * 16u64) + llx.to_u64()
+                    if rim {
+                        blocks[bi66] = bedrock
+                        let bi65 = ((65i32 + 64i32).to_u64() * 256u64) + (llz.to_u64() * 16u64) + llx.to_u64()
+                        blocks[bi65] = end_stone
+                    } else {
+                        blocks[bi66] = air
+                    }
+                }
+            }
+            szw = szw + 1i32
+        }
+        sxw = sxw + 1i32
+    }
+    // central bedrock pillar (two blocks above the portal plane)
+    if cx == 0i32 && cz == 0i32 {
+        blocks[((67i32 + 64i32).to_u64() * 256u64)] = bedrock
+        blocks[((68i32 + 64i32).to_u64() * 256u64)] = bedrock
+    }
+    c.blocks = blocks
+    apply_edits(mut c, w)
+    scan_top(mut c)
     recompute_chunk_light(mut c, reg)
     c
 }
@@ -972,22 +1326,24 @@ fn recompute_chunk_light(mut c: Chunk, reg: Registry) {
         c.light[i0] = 0u8
         i0 = i0 + 1u64
     }
-    // sky light columns
-    let x: i32 = 0i32
-    while x < 16i32 {
-        let z: i32 = 0i32
-        while z < 16i32 {
-            let yo: i32 = WORLD_H - 1i32
-            while yo >= 0i32 {
-                let bi = (yo.to_u64() * 256u64) + (z.to_u64() * 16u64) + x.to_u64()
-                let id = c.blocks[bi]
-                if is_opaque(reg, id) { break }
-                c.light[bi] = 15u8
-                yo = yo - 1i32
+    // sky light columns (the Nether has no sky light - block light only)
+    if c.dim != DIM_NETHER {
+        let x: i32 = 0i32
+        while x < 16i32 {
+            let z: i32 = 0i32
+            while z < 16i32 {
+                let yo: i32 = WORLD_H - 1i32
+                while yo >= 0i32 {
+                    let bi = (yo.to_u64() * 256u64) + (z.to_u64() * 16u64) + x.to_u64()
+                    let id = c.blocks[bi]
+                    if is_opaque(reg, id) { break }
+                    c.light[bi] = 15u8
+                    yo = yo - 1i32
+                }
+                z = z + 1i32
             }
-            z = z + 1i32
+            x = x + 1i32
         }
-        x = x + 1i32
     }
     // block light sources
     let bl = Vec.filled<u8>(n, 0u8)
@@ -1026,6 +1382,8 @@ fn recompute_chunk_light(mut c: Chunk, reg: Registry) {
     while j < n {
         let b = bl[j]
         if b > c.light[j] { c.light[j] = b }
+        // the Nether has a dim ambient glow so caves off the lava sea stay readable
+        if c.dim == DIM_NETHER && c.light[j] < 5u8 { c.light[j] = 5u8 }
         j = j + 1u64
     }
 }
@@ -1055,6 +1413,7 @@ pub fn is_opaque(reg: Registry, id: u16) -> bool {
     if k != KIND_CUBE && k != KIND_PILLAR && k != KIND_CUBE_ORIENTABLE { return false }
     let c = bd.cls
     if c == "GlassBlock" || c == "StainedGlassBlock" || c == "TintedGlassBlock" || c == "IceBlock" || c == "SlimeBlock" || c == "HoneyBlock" || c == "FrostedIceBlock" || c == "HalfTransparentBlock" || c == "WaterloggedTransparentBlock" || c == "LeavesBlock" { return false }
+    if c == "NetherPortalBlock" || c == "EndPortalBlock" || c == "EndPortalFrameBlock" { return false }
     true
 }
 
@@ -1304,8 +1663,10 @@ pub fn world_mesh_chunk(mut w: World, reg: Registry, idx: u64) {
                         } else {
                             emit_liquid(w, reg, mut solid, wx, wy, wz, id, biome, lut)
                         }
-                    } else if kind == KIND_CUBE_TRANSLUCENT {
+                    } else if kind == KIND_CUBE_TRANSLUCENT || reg.blocks[id.to_u64()].cls == "NetherPortalBlock" || reg.blocks[id.to_u64()].cls == "EndPortalBlock" {
                         emit_block_box(w, reg, mut trans, wx, wy, wz, id, biome, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, true, lut)
+                    } else if reg.blocks[id.to_u64()].cls == "EndPortalFrameBlock" {
+                        emit_block_box(w, reg, mut solid, wx, wy, wz, id, biome, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.8125f32, 1.0f32, false, lut)
                     } else {
                         emit_block_box(w, reg, mut solid, wx, wy, wz, id, biome, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, true, lut)
                     }

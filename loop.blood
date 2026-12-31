@@ -84,7 +84,8 @@ pub fn loading_step(mut g: Game) -> bool needs { Kernel32, Winmm, std.mem.Arena 
 fn free_chunk_slot(mut w: World, idx: u64) {
     let cx = w.chunks[idx].cx
     let cz = w.chunks[idx].cz
-    let _ = w.chunk_idx.remove(ckey(cx, cz))
+    let dm = w.chunks[idx].dim
+    let _ = w.chunk_idx.remove(ckey(dm, cx, cz))
     w.chunks[idx].blocks = Vec.new<u16>()
     w.chunks[idx].light = Vec.new<u8>()
     w.chunks[idx].biomes = Vec.new<u8>()
@@ -107,7 +108,7 @@ pub fn stream_chunks(mut g: Game, gen_budget: i32, mesh_budget: i32) needs { Ker
         let done_ring = false
         if ring == 0i32 {
             let cx = pcx; let cz = pcz
-            if g.w.chunk_idx.lookup(ckey(cx, cz)) is .None {
+            if g.w.chunk_idx.lookup(ckey(g.w.dim, cx, cz)) is .None {
                 let _ = world_ensure_chunk(mut g.w, g.reg, cx, cz)
                 gb = gb - 1i32
             }
@@ -119,7 +120,7 @@ pub fn stream_chunks(mut g: Game, gen_budget: i32, mesh_budget: i32) needs { Ker
                 let e: i32 = 0i32
                 while e < 4i32 && gb > 0i32 {
                     let cx = cs[e.to_u64()].0; let cz = cs[e.to_u64()].1
-                    if g.w.chunk_idx.lookup(ckey(cx, cz)) is .None {
+                    if g.w.chunk_idx.lookup(ckey(g.w.dim, cx, cz)) is .None {
                         let _ = world_ensure_chunk(mut g.w, g.reg, cx, cz)
                         gb = gb - 1i32
                         done_ring = true
@@ -142,7 +143,7 @@ pub fn stream_chunks(mut g: Game, gen_budget: i32, mesh_budget: i32) needs { Ker
             while e < 4i32 && mb > 0i32 {
                 let cx = if mr == 0i32 { pcx } else if e == 0i32 || e == 1i32 { pcx + k } else { pcx - mr + (if e == 3i32 { 2i32 * mr } else { 0i32 }) }
                 let cz = if mr == 0i32 { pcz } else if e == 0i32 { pcz - mr } else if e == 1i32 { pcz + mr } else { pcz + k }
-                if g.w.chunk_idx.lookup(ckey(cx, cz)) is .Some(ci) {
+                if g.w.chunk_idx.lookup(ckey(g.w.dim, cx, cz)) is .Some(ci) {
                     let idx = ci.to_u64()
                     if g.w.chunks[idx].dirty {
                         world_mesh_chunk(mut g.w, g.reg, idx)
@@ -272,9 +273,11 @@ fn update_items(mut g: Game, dt: f32) {
     let i: u64 = 0u64
     while i < n && i < g.items.len() {
         let e = g.items[i]
-        if e.pickup_delay > 0.0f32 { e.pickup_delay = e.pickup_delay - dt }
-        item_ent_update(mut e, g.w, g.reg, dt)
-        g.items[i] = e
+        if e.dim == g.w.dim {
+            if e.pickup_delay > 0.0f32 { e.pickup_delay = e.pickup_delay - dt }
+            item_ent_update(mut e, g.w, g.reg, dt)
+            g.items[i] = e
+        }
         i = i + 1u64
     }
     let k: u64 = 0u64
@@ -302,6 +305,10 @@ fn update_mobs(mut g: Game, dt: f32, daylight: f32) needs { Winmm, std.sys.Fs, s
     let i: u64 = 0u64
     while i < g.mobs.len() {
         let m = g.mobs[i]
+        if m.dim != g.w.dim {
+            i = i + 1u64
+            continue
+        }
         if g.difficulty == DIFF_PEACEFUL && mob_hostile(m.kind) {
             // peaceful: hostile mobs vanish
             let _ = vec_swap_remove(mut g.mobs, i)
@@ -376,12 +383,14 @@ fn spawn_mobs(mut g: Game, dt: f32, daylight: f32) {
     g.mob_spawn_t = g.mob_spawn_t - dt
     if g.mob_spawn_t > 0.0f32 { return }
     g.mob_spawn_t = 1.2f32 + rng_range(mut g.rng, 0.0f32, 1.2f32)
-    if g.mobs.len() >= 34u64 { return }
+    if g.mobs.len() >= 48u64 { return }
     let hostile_n: i32 = 0i32
     let passive_n: i32 = 0i32
     let i: u64 = 0u64
     while i < g.mobs.len() {
-        if mob_hostile(g.mobs[i].kind) { hostile_n = hostile_n + 1i32 } else { passive_n = passive_n + 1i32 }
+        if g.mobs[i].dim == g.w.dim {
+            if mob_hostile(g.mobs[i].kind) { hostile_n = hostile_n + 1i32 } else { passive_n = passive_n + 1i32 }
+        }
         i = i + 1u64
     }
     let night = daylight < 0.55f32
@@ -398,32 +407,65 @@ fn spawn_mobs(mut g: Game, dt: f32, daylight: f32) {
         let cx = floor_div(bx, 16i32)
         let cz = floor_div(bz, 16i32)
         if world_find_chunk(g.w, cx, cz) < 0i64 { continue }
-        let top = world_top_y(g.w, bx, bz)
-        if top <= SEA_LEVEL - 2i32 || top >= 315i32 { continue }
-        let ground = world_get_block(g.w, bx, top, bz)
-        let gd = g.reg.blocks[ground.to_u64()]
-        if (gd.flags & BF_SOLID) == 0u16 || (gd.flags & BF_LIQUID) != 0u16 { continue }
-        if world_get_block(g.w, bx, top + 1i32, bz) != 0u16 || world_get_block(g.w, bx, top + 2i32, bz) != 0u16 { continue }
-        let light = world_get_light(g.w, bx, top + 1i32, bz)
-        let dark_ok = light <= 7u8 || night
-        let roll = rng_chance(mut g.rng, if night { 0.7f32 } else { 0.22f32 })
         let kind: u8 = MOB_PIG
         let ok = false
-        if roll && dark_ok && hostile_n < 20i32 && g.difficulty != DIFF_PEACEFUL {
+        let top: i32 = 0i32
+        if g.w.dim == DIM_NETHER {
+            if hostile_n >= 20i32 || g.difficulty == DIFF_PEACEFUL { continue }
+            top = nether_floor_y(g.w, g.reg, bx, bz)
+            if top <= 4i32 || top >= 100i32 { continue }
+            let ground = world_get_block(g.w, bx, top, bz)
+            let gd = g.reg.blocks[ground.to_u64()]
+            if (gd.flags & BF_SOLID) == 0u16 || (gd.flags & BF_LIQUID) != 0u16 { continue }
+            if world_get_block(g.w, bx, top + 1i32, bz) != 0u16 || world_get_block(g.w, bx, top + 2i32, bz) != 0u16 { continue }
             let r = rng_below(mut g.rng, 100u64)
-            if r < 34u64 { kind = MOB_ZOMBIE } else if r < 58u64 { kind = MOB_SKELETON } else if r < 80u64 { kind = MOB_CREEPER } else { kind = MOB_SPIDER }
+            if r < 22u64 { kind = MOB_ZOMBIFIED_PIGLIN }
+            else if r < 42u64 { kind = MOB_PIGLIN }
+            else if r < 58u64 { kind = MOB_BLAZE }
+            else if r < 70u64 { kind = MOB_WITHER_SKELETON }
+            else if r < 84u64 { kind = MOB_MAGMA_CUBE }
+            else { kind = MOB_GHAST }
             ok = true
             hostile_n = hostile_n + 1i32
-        } else if passive_n < 12i32 && gd.name == "grass_block" && (light >= 8u8 || night) {
-            let r = rng_below(mut g.rng, 100u64)
-            if r < 30u64 { kind = MOB_PIG } else if r < 58u64 { kind = MOB_COW } else if r < 82u64 { kind = MOB_SHEEP } else if r < 93u64 { kind = MOB_CHICKEN } else { kind = MOB_VILLAGER }
+        } else if g.w.dim == DIM_END {
+            if hostile_n >= 18i32 || g.difficulty == DIFF_PEACEFUL { continue }
+            if rng_below(mut g.rng, 100u64) >= 55u64 { continue }
+            top = world_top_y(g.w, bx, bz)
+            if top < 40i32 || top > 90i32 { continue }
+            let ground = world_get_block(g.w, bx, top, bz)
+            if ground == 0u16 { continue }
+            if world_get_block(g.w, bx, top + 1i32, bz) != 0u16 || world_get_block(g.w, bx, top + 2i32, bz) != 0u16 { continue }
+            kind = MOB_ENDERMAN
             ok = true
-            passive_n = passive_n + 1i32
+            hostile_n = hostile_n + 1i32
+        } else {
+            top = world_top_y(g.w, bx, bz)
+            if top <= SEA_LEVEL - 2i32 || top >= 315i32 { continue }
+            let ground = world_get_block(g.w, bx, top, bz)
+            let gd = g.reg.blocks[ground.to_u64()]
+            if (gd.flags & BF_SOLID) == 0u16 || (gd.flags & BF_LIQUID) != 0u16 { continue }
+            if world_get_block(g.w, bx, top + 1i32, bz) != 0u16 || world_get_block(g.w, bx, top + 2i32, bz) != 0u16 { continue }
+            let light = world_get_light(g.w, bx, top + 1i32, bz)
+            let dark_ok = light <= 7u8 || night
+            let roll = rng_chance(mut g.rng, if night { 0.7f32 } else { 0.22f32 })
+            if roll && dark_ok && hostile_n < 20i32 && g.difficulty != DIFF_PEACEFUL {
+                let r = rng_below(mut g.rng, 100u64)
+                if r < 34u64 { kind = MOB_ZOMBIE } else if r < 58u64 { kind = MOB_SKELETON } else if r < 80u64 { kind = MOB_CREEPER } else { kind = MOB_SPIDER }
+                ok = true
+                hostile_n = hostile_n + 1i32
+            } else if passive_n < 12i32 && gd.name == "grass_block" && (light >= 8u8 || night) {
+                let r = rng_below(mut g.rng, 100u64)
+                if r < 30u64 { kind = MOB_PIG } else if r < 58u64 { kind = MOB_COW } else if r < 82u64 { kind = MOB_SHEEP } else if r < 93u64 { kind = MOB_CHICKEN } else { kind = MOB_VILLAGER }
+                ok = true
+                passive_n = passive_n + 1i32
+            }
         }
         if ok {
-            let mut_m = mob_new(kind, x, top.to_f32() + 1.02f32, z)
-            if kind == MOB_VILLAGER { mut_m.prof = rng_below(mut g.rng, 5u64).to_u8() }
-            g.mobs.push(mut_m)
+            let m = mob_new(kind, x, top.to_f32() + 1.02f32, z)
+            m.dim = g.w.dim
+            if kind == MOB_VILLAGER { m.prof = rng_below(mut g.rng, 5u64).to_u8() }
+            if kind == MOB_GHAST { m.y = top.to_f32() + 8.0f32; m.wander_x = rng_range(mut g.rng, -1.2f32, 1.2f32); m.wander_z = rng_range(mut g.rng, -1.2f32, 1.2f32); m.ai_t = 2.0f32 }
+            g.mobs.push(m)
         }
     }
 }
@@ -482,7 +524,7 @@ pub fn game_tick(mut g: Game, dt: f32) needs { User32, Winmm, std.sys.Fs, std.me
             g.save_t = 0.0f32
         } else if g.screen == SCR_INV || g.screen == SCR_TABLE || g.screen == SCR_FURNACE {
             ui_close_container(mut g)
-        } else if g.screen == SCR_CREATIVE || g.screen == SCR_STATS {
+        } else if g.screen == SCR_CREATIVE || g.screen == SCR_STATS || g.screen == SCR_ADV {
             g.screen = SCR_NONE
         } else if g.screen == SCR_TRADE {
             trade_close(mut g)
@@ -512,25 +554,51 @@ pub fn game_tick(mut g: Game, dt: f32) needs { User32, Winmm, std.sys.Fs, std.me
         if key_tap(g, 69i32) { ui_close_container(mut g) }
     } else if g.screen == SCR_CREATIVE {
         if key_tap(g, 69i32) { g.screen = SCR_NONE }
+    } else if g.screen == SCR_ADV {
+        if key_tap(g, 76i32) { g.screen = SCR_NONE }
+    }
+    if g.screen == SCR_NONE {
+        if key_tap(g, 76i32) && !g.auto {
+            g.screen = SCR_ADV
+            g.mine_active = false
+            g.eating = false
+            g.eat_t = 0.0f32
+        }
     }
     if g.screen == SCR_NONE {
         if g.mine_active && !g.lmb { g.mine_active = false; g.mine_progress = 0.0f32 }
         g.time_ticks = g.time_ticks + dt.to_f64() * 20.0f64
         g.day_light = sky_brightness(g.time_ticks)
         g.stats.play = g.stats.play + dt.to_f64()
-        g.weather_t = g.weather_t - dt
-        if g.weather_t <= 0.0f32 { weather_cycle(mut g) }
-        if g.weather == 2u8 {
-            g.lightning_t = g.lightning_t + dt
+        if g.w.dim == DIM_OVERWORLD {
+            g.weather_t = g.weather_t - dt
+            if g.weather_t <= 0.0f32 { weather_cycle(mut g) }
+            if g.weather == 2u8 {
+                g.lightning_t = g.lightning_t + dt
+            } else {
+                g.lightning_t = 0.0f32
+            }
         } else {
             g.lightning_t = 0.0f32
         }
+        dragon_update(mut g, dt)
         player_update(mut g, dt)
         red_tick(mut g, dt)
         if g.screen == SCR_NONE {
-            update_mobs(mut g, dt, g.day_light)
+            let mob_light = if g.w.dim == DIM_OVERWORLD { g.day_light } else { 0.0f32 }
+            update_mobs(mut g, dt, mob_light)
             update_items(mut g, dt)
-            spawn_mobs(mut g, dt, g.day_light)
+            spawn_mobs(mut g, dt, mob_light)
+        }
+        // advancement timers and inventory scan (4 Hz)
+        if g.adv_toast_t > 0.0f32 {
+            g.adv_toast_t = g.adv_toast_t - dt
+            if g.adv_toast_t <= 0.0f32 { g.adv_toast = -1i64; g.adv_toast_t = 0.0f32 }
+        }
+        g.adv_t = g.adv_t + dt
+        if g.adv_t >= 0.25f32 {
+            g.adv_t = 0.0f32
+            adv_item_check(mut g)
         }
         update_furnaces(mut g, dt)
         g.stream_t = g.stream_t - dt
@@ -926,6 +994,243 @@ pub fn auto_tick(mut g: Game) needs { std.sys.Fs, std.sys.Env, Winmm, std.mem.Ar
         }
         return
     }
+    if g.auto_mode == "a3" {
+        // Phase A3 self-test: ignite portal, Nether, End + dragon + exit portal, advancements.
+        if g.auto_step == 0 && g.frame >= 4u64 {
+            let _ = create_world(mut g, "A3 Dimensions", "303303")
+            begin_loading(mut g)
+            g.auto_step = 1
+            return
+        }
+        if g.auto_step == 1 && g.mode == MODE_GAME {
+            let _ = cmd_exec(mut g, "gamemode creative")
+            let _ = cmd_exec(mut g, "time set noon")
+            let _ = cmd_exec(mut g, "weather clear")
+            let _ = cmd_exec(mut g, "give flint_and_steel 1")
+            g.set_render_dist = 4i32
+            let a3cy = 150i32
+            let a3ox = floor_i32(g.px)
+            let a3oz = floor_i32(g.pz)
+            let a3bx = a3ox + 4i32
+            let a3bz = a3oz
+            let a3stone = block_id(g, "stone")
+            let a3obs = block_id(g, "obsidian")
+            let a3x: i32 = -8i32
+            while a3x <= 16i32 {
+                let a3z: i32 = -14i32
+                while a3z <= 10i32 {
+                    let a3y: i32 = -2i32
+                    while a3y <= 8i32 {
+                        world_set_block(mut g.w, g.reg, a3ox + a3x, a3cy + a3y, a3oz + a3z, 0u16, true)
+                        a3y = a3y + 1i32
+                    }
+                    if a3x >= -6i32 && a3x <= 14i32 && a3z >= -10i32 && a3z <= 8i32 {
+                        world_set_block(mut g.w, g.reg, a3ox + a3x, a3cy - 1i32, a3oz + a3z, a3stone, true)
+                    }
+                    a3z = a3z + 1i32
+                }
+                a3x = a3x + 1i32
+            }
+            // obsidian 4x5 frame around a 2x3 air interior at (a3bx..a3bx+1, a3cy..a3cy+2, a3bz)
+            let a3fx: i32 = -1i32
+            while a3fx <= 2i32 {
+                world_set_block(mut g.w, g.reg, a3bx + a3fx, a3cy - 1i32, a3bz, a3obs, true)
+                world_set_block(mut g.w, g.reg, a3bx + a3fx, a3cy + 3i32, a3bz, a3obs, true)
+                a3fx = a3fx + 1i32
+            }
+            let a3fy: i32 = 0i32
+            while a3fy < 3i32 {
+                world_set_block(mut g.w, g.reg, a3bx - 1i32, a3cy + a3fy, a3bz, a3obs, true)
+                world_set_block(mut g.w, g.reg, a3bx + 2i32, a3cy + a3fy, a3bz, a3obs, true)
+                a3fy = a3fy + 1i32
+            }
+            let a3lit = portal_ignite(mut g, a3bx, a3cy + 1i32, a3bz)
+            chat_push(mut g, if a3lit { "Flint and steel lit the portal" } else { "Portal ignite FAILED" }, if a3lit { CC_GREEN } else { CC_RED })
+            g.px = (a3bx + 1i32).to_f32()
+            g.py = a3cy.to_f32()
+            g.pz = a3bz.to_f32() - 5.5f32
+            g.vx = 0.0f32; g.vy = 0.0f32; g.vz = 0.0f32
+            g.flying = true
+            g.yaw = 0.0f32
+            g.pitch = -2.0f32
+            let a3ci: u64 = 0u64
+            while a3ci < g.w.chunks.len() {
+                if g.w.chunks[a3ci].dirty && g.w.chunks[a3ci].blocks.len() > 0u64 { world_mesh_chunk(mut g.w, g.reg, a3ci) }
+                a3ci = a3ci + 1u64
+            }
+            g.auto_step = 2
+            g.auto_time = 1.0f32
+            return
+        }
+        if g.auto_step == 2 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                g.auto_view = 0i32
+                g.shot_request = true
+                g.auto_step = 3
+                g.auto_time = 0.45f32
+            }
+            return
+        }
+        if g.auto_step == 3 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                let a3nx = floor_i32(g.px * 0.125f32)
+                let a3nz = floor_i32(g.pz * 0.125f32)
+                let a3axis = (a3nx + a3nz) & 1i32
+                portal_travel(mut g, DIM_NETHER)
+                // step out of the portal block and face it so the frame is in view
+                let a3cx = g.px - 0.5f32
+                let a3cz = g.pz - 0.5f32
+                if a3axis == 0i32 {
+                    g.px = a3cx
+                    g.pz = a3cz - 4.5f32
+                    g.yaw = 0.0f32
+                } else {
+                    g.px = a3cx - 4.5f32
+                    g.pz = a3cz
+                    g.yaw = -90.0f32
+                }
+                g.pitch = -3.0f32
+                g.flying = true
+                g.vx = 0.0f32; g.vy = 0.0f32; g.vz = 0.0f32
+                g.portal_cd = 3.0f32
+                let a3cj: u64 = 0u64
+                while a3cj < g.w.chunks.len() {
+                    if g.w.chunks[a3cj].dirty && g.w.chunks[a3cj].blocks.len() > 0u64 { world_mesh_chunk(mut g.w, g.reg, a3cj) }
+                    a3cj = a3cj + 1u64
+                }
+                g.auto_step = 4
+                g.auto_time = 1.4f32
+            }
+            return
+        }
+        if g.auto_step == 4 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                let a3dir = view_dir(g.yaw, g.pitch)
+                let _ = a3dir
+                g.auto_view = 1i32
+                g.shot_request = true
+                g.auto_step = 5
+                g.auto_time = 0.5f32
+            }
+            return
+        }
+        if g.auto_step == 5 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                portal_travel(mut g, DIM_END)
+                let a3ecx: i32 = -4i32
+                while a3ecx <= 4i32 {
+                    let a3ecz: i32 = -4i32
+                    while a3ecz <= 4i32 {
+                        let _ = world_ensure_chunk(mut g.w, g.reg, a3ecx, a3ecz)
+                        a3ecz = a3ecz + 1i32
+                    }
+                    a3ecx = a3ecx + 1i32
+                }
+                g.px = 0.5f32
+                g.py = 100.0f32
+                g.pz = 42.5f32
+                g.vx = 0.0f32; g.vy = 0.0f32; g.vz = 0.0f32
+                g.flying = true
+                g.yaw = 180.0f32
+                g.pitch = -10.0f32
+                let a3ck: u64 = 0u64
+                while a3ck < g.w.chunks.len() {
+                    if g.w.chunks[a3ck].dirty && g.w.chunks[a3ck].blocks.len() > 0u64 { world_mesh_chunk(mut g.w, g.reg, a3ck) }
+                    a3ck = a3ck + 1u64
+                }
+                g.auto_step = 6
+                g.auto_time = 1.6f32
+            }
+            return
+        }
+        if g.auto_step == 6 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                // park the dragon at the centre perch and frame it from above the island
+                g.px = 0.5f32
+                g.py = 100.0f32
+                g.pz = 42.5f32
+                g.vx = 0.0f32; g.vy = 0.0f32; g.vz = 0.0f32
+                g.flying = true
+                g.dragon_phase = 2i32
+                g.dragon_t = 0.0f32
+                g.dragon_x = 0.0f32
+                g.dragon_y = 76.0f32
+                g.dragon_z = 0.0f32
+                g.dragon_yaw = 0.0f32
+                let a3dx = 0.0f32 - g.px
+                let a3dy = 76.0f32 - (g.py + 1.62f32)
+                let a3dz = 0.0f32 - g.pz
+                g.yaw = std.f32.atan2(-a3dx, a3dz) * 57.29577951f32
+                g.pitch = -std.f32.atan2(a3dy, std.f32.sqrt(a3dx * a3dx + a3dz * a3dz)) * 57.29577951f32
+                g.auto_view = 2i32
+                g.shot_request = true
+                g.auto_step = 7
+                g.auto_time = 0.5f32
+            }
+            return
+        }
+        if g.auto_step == 7 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                dragon_damage(mut g, 250.0f32)
+                g.dragon_death_t = 0.0f32
+                adv_trigger(mut g, "the_next_generation")
+                adv_trigger(mut g, "return_to_sender")
+                adv_trigger(mut g, "brick_by_brick")
+                adv_trigger(mut g, "hidden_in_the_depths")
+                // look down over the island so the transformed centre sits at centre frame
+                g.px = 0.5f32
+                g.py = 74.5f32
+                g.pz = 8.0f32
+                g.vx = 0.0f32; g.vy = 0.0f32; g.vz = 0.0f32
+                g.flying = true
+                let a3ex = 0.5f32 - g.px
+                let a3ey = 66.2f32 - (g.py + 1.62f32)
+                let a3ez = 0.5f32 - g.pz
+                g.yaw = std.f32.atan2(-a3ex, a3ez) * 57.29577951f32
+                g.pitch = -std.f32.atan2(a3ey, std.f32.sqrt(a3ex * a3ex + a3ez * a3ez)) * 57.29577951f32
+                let a3ck2: u64 = 0u64
+                while a3ck2 < g.w.chunks.len() {
+                    if g.w.chunks[a3ck2].dirty && g.w.chunks[a3ck2].blocks.len() > 0u64 { world_mesh_chunk(mut g.w, g.reg, a3ck2) }
+                    a3ck2 = a3ck2 + 1u64
+                }
+                g.auto_view = 3i32
+                g.shot_request = true
+                g.auto_step = 8
+                g.auto_time = 0.6f32
+            }
+            return
+        }
+        if g.auto_step == 8 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                adv_trigger(mut g, "stone_age")
+                adv_trigger(mut g, "getting_an_upgrade")
+                adv_trigger(mut g, "acquire_hardware")
+                adv_trigger(mut g, "diamonds")
+                adv_trigger(mut g, "monster_hunter")
+                adv_trigger(mut g, "eye_spy")
+                adv_trigger(mut g, "bake_bread")
+                g.screen = SCR_ADV
+                g.auto_view = 4i32
+                g.shot_request = true
+                g.auto_step = 9
+                g.auto_time = 0.5f32
+            }
+            return
+        }
+        if g.auto_step == 9 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 { g.auto_quit = true }
+            return
+        }
+        return
+    }
     if g.auto_mode == "open" {
         // A world passed with --world is already loading; capture it in game once.
         if g.auto_step == 0 && g.mode == MODE_GAME {
@@ -1169,7 +1474,7 @@ pub fn auto_tick(mut g: Game) needs { std.sys.Fs, std.sys.Env, Winmm, std.mem.Ar
 
 fn screenshot_now(mut g: Game) needs { OpenGL32, std.sys.Fs } {
     if g.auto_shot.len() > 0u64 {
-        let path = if g.auto_mode == "play" { "${g.auto_shot}_${g.auto_step}.bmp" } else if g.auto_mode == "import" { "${g.auto_shot}_v${g.auto_view}.bmp" } else if g.auto_mode == "screens" || g.auto_mode == "cmds" || g.auto_mode == "a2" { "${g.auto_shot}_${g.auto_view}.bmp" } else { g.auto_shot.clone() }
+        let path = if g.auto_mode == "play" { "${g.auto_shot}_${g.auto_step}.bmp" } else if g.auto_mode == "import" { "${g.auto_shot}_v${g.auto_view}.bmp" } else if g.auto_mode == "screens" || g.auto_mode == "cmds" || g.auto_mode == "a2" || g.auto_mode == "a3" { "${g.auto_shot}_${g.auto_view}.bmp" } else { g.auto_shot.clone() }
         if gfx_screenshot(g.gfx, path) {
             game_msg(mut g, "Screenshot saved: ${path}")
         } else {
@@ -1268,9 +1573,11 @@ pub fn run_frame(mut g: Game) needs { User32, Gdi32, OpenGL32, Kernel32, Winmm, 
         else if g.screen == SCR_CREATIVE { ui_creative(mut g) }
         else if g.screen == SCR_STATS { ui_stats(mut g) }
         else if g.screen == SCR_TRADE { ui_trade(mut g) }
+        else if g.screen == SCR_ADV { ui_advancements(mut g) }
         if g.show_debug && g.screen == SCR_NONE && !g.chat_open { ui_debug(mut g) }
         if g.screen == SCR_NONE || g.chat_open { ui_chat(mut g) }
         ui_toast(mut g)
+        if g.screen != SCR_DEATH { ui_adv_toast(mut g) }
     } else {
         gfx_begin_ui(mut g.gfx)
         if g.mode == MODE_TITLE {
