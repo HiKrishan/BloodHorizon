@@ -17,6 +17,7 @@ pub const SCR_DEATH: u8 = 5
 pub const SCR_SETTINGS: u8 = 6
 pub const SCR_CREATIVE: u8 = 7
 pub const SCR_STATS: u8 = 8
+pub const SCR_TRADE: u8 = 9
 
 pub const GM_SURVIVAL: u8 = 0
 pub const GM_CREATIVE: u8 = 1
@@ -88,6 +89,10 @@ pub struct Game {
     pub creative_page: i32
     pub creative_search: str
     pub creative_focus: bool
+    pub red: Vec<RedCell>
+    pub red_dirty: bool
+    pub trade_mob: i64
+    pub trade_scroll: i32
     // player
     pub px: f32
     pub py: f32
@@ -271,6 +276,7 @@ pub fn game_new(move reg: Registry, move gfx: Gfx, move audio: Audio, move root:
         stats: stats_new(),
         create_gamemode: GM_SURVIVAL, create_hardcore: false,
         creative_page: 0i32, creative_search: "", creative_focus: true,
+        red: Vec.new<RedCell>(), red_dirty: false, trade_mob: -1i64, trade_scroll: 0i32,
         px: 0.5f32, py: 80.0f32, pz: 0.5f32,
         vx: 0.0f32, vy: 0.0f32, vz: 0.0f32,
         yaw: 0.0f32, pitch: 0.0f32,

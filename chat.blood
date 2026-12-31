@@ -107,6 +107,7 @@ fn resolve_mob(name: str) -> i32 {
     if n == "cow" { return MOB_COW.to_i32() }
     if n == "sheep" { return MOB_SHEEP.to_i32() }
     if n == "chicken" { return MOB_CHICKEN.to_i32() }
+    if n == "villager" { return MOB_VILLAGER.to_i32() }
     -1i32
 }
 
@@ -289,7 +290,7 @@ fn cmd_weather(mut g: Game, args: Vec<str>) {
 
 fn cmd_summon(mut g: Game, args: Vec<str>) {
     if args.len() < 1u64 {
-        chat_push(mut g, "Usage: /summon <zombie|skeleton|creeper|spider|pig|cow|sheep|chicken> [count]", CC_RED)
+        chat_push(mut g, "Usage: /summon <zombie|skeleton|creeper|spider|pig|cow|sheep|chicken|villager> [count]", CC_RED)
         return
     }
     let mk = resolve_mob(args[0u64])
@@ -306,8 +307,9 @@ fn cmd_summon(mut g: Game, args: Vec<str>) {
         let sx = g.px + d.0 * 3.5f32 - d.2 * off
         let sz = g.pz + d.2 * 3.5f32 + d.0 * off
         let sy = g.py + 0.5f32
-        let m = mob_new(mk.to_u8(), sx, sy, sz)
-        g.mobs.push(m)
+        let mut_m = mob_new(mk.to_u8(), sx, sy, sz)
+        if mk.to_u8() == MOB_VILLAGER { mut_m.prof = rng_below(mut g.rng, 5u64).to_u8() }
+        g.mobs.push(mut_m)
         i = i + 1i32
     }
     chat_push(mut g, "Summoned ${mut_count} ${if mut_count == 1i32 { "entity" } else { "entities" }}", CC_WHITE)

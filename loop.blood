@@ -416,13 +416,14 @@ fn spawn_mobs(mut g: Game, dt: f32, daylight: f32) {
             hostile_n = hostile_n + 1i32
         } else if passive_n < 12i32 && gd.name == "grass_block" && (light >= 8u8 || night) {
             let r = rng_below(mut g.rng, 100u64)
-            if r < 32u64 { kind = MOB_PIG } else if r < 62u64 { kind = MOB_COW } else if r < 86u64 { kind = MOB_SHEEP } else { kind = MOB_CHICKEN }
+            if r < 30u64 { kind = MOB_PIG } else if r < 58u64 { kind = MOB_COW } else if r < 82u64 { kind = MOB_SHEEP } else if r < 93u64 { kind = MOB_CHICKEN } else { kind = MOB_VILLAGER }
             ok = true
             passive_n = passive_n + 1i32
         }
         if ok {
-            let m = mob_new(kind, x, top.to_f32() + 1.02f32, z)
-            g.mobs.push(m)
+            let mut_m = mob_new(kind, x, top.to_f32() + 1.02f32, z)
+            if kind == MOB_VILLAGER { mut_m.prof = rng_below(mut g.rng, 5u64).to_u8() }
+            g.mobs.push(mut_m)
         }
     }
 }
@@ -483,6 +484,8 @@ pub fn game_tick(mut g: Game, dt: f32) needs { User32, Winmm, std.sys.Fs, std.me
             ui_close_container(mut g)
         } else if g.screen == SCR_CREATIVE || g.screen == SCR_STATS {
             g.screen = SCR_NONE
+        } else if g.screen == SCR_TRADE {
+            trade_close(mut g)
         } else if g.screen == SCR_SETTINGS {
             g.drag_slider = 0i32
             let _ = settings_save(g)
@@ -523,6 +526,7 @@ pub fn game_tick(mut g: Game, dt: f32) needs { User32, Winmm, std.sys.Fs, std.me
             g.lightning_t = 0.0f32
         }
         player_update(mut g, dt)
+        red_tick(mut g, dt)
         if g.screen == SCR_NONE {
             update_mobs(mut g, dt, g.day_light)
             update_items(mut g, dt)
@@ -781,6 +785,147 @@ pub fn auto_tick(mut g: Game) needs { std.sys.Fs, std.sys.Env, Winmm, std.mem.Ar
         }
         return
     }
+    if g.auto_mode == "a2" {
+        // Phase A2 self-test: lever -> dust -> repeater -> lamp / inverter torch / piston, villager trade.
+        if g.auto_step == 0 && g.frame >= 4u64 {
+            let _ = create_world(mut g, "Redstone Lab", "777001")
+            begin_loading(mut g)
+            g.auto_step = 1
+            return
+        }
+        if g.auto_step == 1 && g.mode == MODE_GAME {
+            let _ = cmd_exec(mut g, "gamemode creative")
+            let _ = cmd_exec(mut g, "time set noon")
+            let _ = cmd_exec(mut g, "weather clear")
+            let cy = 150i32
+            let sx = floor_i32(g.px) + 3i32
+            let sz = floor_i32(g.pz)
+            let bstone = block_id(g, "stone")
+            // clear the sky pocket the rig sits in (and the sightline from the camera)
+            let ck: i32 = -8i32
+            while ck < 15i32 {
+                let cj: i32 = 0i32
+                while cj < 10i32 {
+                    let cz: i32 = -12i32
+                    while cz < 6i32 {
+                        world_set_block(mut g.w, g.reg, sx + ck, cy - 2i32 + cj, sz + cz, 0u16, true)
+                        cz = cz + 1i32
+                    }
+                    cj = cj + 1i32
+                }
+                ck = ck + 1i32
+            }
+            let bdust = block_id(g, "redstone_wire")
+            let btorch = block_id(g, "redstone_torch")
+            let blamp = block_id(g, "redstone_lamp")
+            let brep = block_id(g, "repeater")
+            let blev = block_id(g, "lever")
+            let bpis = block_id(g, "piston")
+            let bcob = block_id(g, "cobblestone")
+            let k: i32 = 0i32
+            while k < 10i32 {
+                world_set_block(mut g.w, g.reg, sx + k, cy - 1i32, sz, bstone, true)
+                k = k + 1i32
+            }
+            world_set_block(mut g.w, g.reg, sx, cy, sz, blev, true)
+            let _ = red_ensure(mut g, sx, cy, sz, RK_LEVER, 0u8)
+            world_set_block(mut g.w, g.reg, sx + 1i32, cy, sz, bdust, true)
+            let _ = red_ensure(mut g, sx + 1i32, cy, sz, RK_DUST, 0u8)
+            world_set_block(mut g.w, g.reg, sx + 2i32, cy, sz, bdust, true)
+            let _ = red_ensure(mut g, sx + 2i32, cy, sz, RK_DUST, 0u8)
+            world_set_block(mut g.w, g.reg, sx + 3i32, cy, sz, brep, true)
+            let _ = red_ensure(mut g, sx + 3i32, cy, sz, RK_REPEATER, 0u8)
+            world_set_block(mut g.w, g.reg, sx + 4i32, cy, sz, bdust, true)
+            let _ = red_ensure(mut g, sx + 4i32, cy, sz, RK_DUST, 0u8)
+            world_set_block(mut g.w, g.reg, sx + 5i32, cy, sz, bdust, true)
+            let _ = red_ensure(mut g, sx + 5i32, cy, sz, RK_DUST, 0u8)
+            world_set_block(mut g.w, g.reg, sx + 5i32, cy + 1i32, sz, blamp, true)
+            let _ = red_ensure(mut g, sx + 5i32, cy + 1i32, sz, RK_LAMP, 0u8)
+            world_set_block(mut g.w, g.reg, sx + 6i32, cy, sz, bdust, true)
+            let _ = red_ensure(mut g, sx + 6i32, cy, sz, RK_DUST, 0u8)
+            world_set_block(mut g.w, g.reg, sx + 7i32, cy, sz, bstone, true)
+            world_set_block(mut g.w, g.reg, sx + 7i32, cy + 1i32, sz, btorch, true)
+            let _ = red_ensure(mut g, sx + 7i32, cy + 1i32, sz, RK_TORCH, 0u8)
+            world_set_block(mut g.w, g.reg, sx + 8i32, cy + 1i32, sz, blamp, true)
+            let _ = red_ensure(mut g, sx + 8i32, cy + 1i32, sz, RK_LAMP, 0u8)
+            // piston pushing a cobblestone one block forward
+            world_set_block(mut g.w, g.reg, sx + 1i32, cy + 1i32, sz, bpis, true)
+            let _ = red_ensure(mut g, sx + 1i32, cy + 1i32, sz, RK_PISTON, 0u8)
+            world_set_block(mut g.w, g.reg, sx + 2i32, cy + 1i32, sz, bcob, true)
+            // three-quarter view from above-left of the row
+            g.px = (sx + 4i32).to_f32() + 0.5f32
+            g.pz = (sz - 9i32).to_f32() + 0.5f32
+            g.py = cy.to_f32() + 4.0f32
+            g.vx = 0.0f32; g.vy = 0.0f32; g.vz = 0.0f32
+            g.flying = true
+            g.yaw = -25.0f32
+            g.pitch = 25.0f32
+            let _ = red_use(mut g, sx, cy, sz)
+            // villager + trade goods
+            let vm = mob_new(MOB_VILLAGER, (sx + 11i32).to_f32(), (cy + 1i32).to_f32(), (sz + 2i32).to_f32())
+            let mut_vm = vm
+            mut_vm.prof = 1u8
+            g.mobs.push(mut_vm)
+            let _ = cmd_exec(mut g, "give paper 64")
+            let _ = cmd_exec(mut g, "give emerald 16")
+            g.red_dirty = true
+            // force-remesh dirty chunks so the shot shows the edits
+            let mci: u64 = 0u64
+            while mci < g.w.chunks.len() {
+                if g.w.chunks[mci].dirty && g.w.chunks[mci].blocks.len() > 0u64 {
+                    world_mesh_chunk(mut g.w, g.reg, mci)
+                }
+                mci = mci + 1u64
+            }
+            g.auto_step = 2
+            g.auto_time = 1.0f32
+            return
+        }
+        if g.auto_step == 2 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                g.auto_view = 0i32
+                g.shot_request = true
+                g.auto_step = 3
+                g.auto_time = 0.4f32
+            }
+            return
+        }
+        if g.auto_step == 3 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                let vi = (g.mobs.len() - 1u64).to_i64()
+                trade_open(mut g, vi)
+                g.auto_view = 1i32
+                g.shot_request = true
+                g.auto_step = 4
+                g.auto_time = 0.4f32
+            }
+            return
+        }
+        if g.auto_step == 4 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 {
+                let offers = trade_offers(g, 1u8)
+                if offers.len() > 0u64 {
+                    let ok = trade_do(mut g, offers[0u64])
+                    chat_push(mut g, if ok { "Trade complete: paper -> emerald" } else { "Trade failed" }, if ok { CC_GREEN } else { CC_RED })
+                }
+                trade_close(mut g)
+                g.auto_view = 2i32
+                g.shot_request = true
+                g.auto_step = 5
+                g.auto_time = 0.4f32
+            }
+            return
+        }
+        if g.auto_step == 5 {
+            g.auto_time = g.auto_time - g.dt
+            if g.auto_time <= 0.0f32 { g.auto_quit = true }
+            return
+        }
+        return
+    }
     if g.auto_mode == "open" {
         // A world passed with --world is already loading; capture it in game once.
         if g.auto_step == 0 && g.mode == MODE_GAME {
@@ -1024,7 +1169,7 @@ pub fn auto_tick(mut g: Game) needs { std.sys.Fs, std.sys.Env, Winmm, std.mem.Ar
 
 fn screenshot_now(mut g: Game) needs { OpenGL32, std.sys.Fs } {
     if g.auto_shot.len() > 0u64 {
-        let path = if g.auto_mode == "play" { "${g.auto_shot}_${g.auto_step}.bmp" } else if g.auto_mode == "import" { "${g.auto_shot}_v${g.auto_view}.bmp" } else if g.auto_mode == "screens" || g.auto_mode == "cmds" { "${g.auto_shot}_${g.auto_view}.bmp" } else { g.auto_shot.clone() }
+        let path = if g.auto_mode == "play" { "${g.auto_shot}_${g.auto_step}.bmp" } else if g.auto_mode == "import" { "${g.auto_shot}_v${g.auto_view}.bmp" } else if g.auto_mode == "screens" || g.auto_mode == "cmds" || g.auto_mode == "a2" { "${g.auto_shot}_${g.auto_view}.bmp" } else { g.auto_shot.clone() }
         if gfx_screenshot(g.gfx, path) {
             game_msg(mut g, "Screenshot saved: ${path}")
         } else {
@@ -1122,6 +1267,7 @@ pub fn run_frame(mut g: Game) needs { User32, Gdi32, OpenGL32, Kernel32, Winmm, 
         else if g.screen == SCR_SETTINGS { ui_settings(mut g) }
         else if g.screen == SCR_CREATIVE { ui_creative(mut g) }
         else if g.screen == SCR_STATS { ui_stats(mut g) }
+        else if g.screen == SCR_TRADE { ui_trade(mut g) }
         if g.show_debug && g.screen == SCR_NONE && !g.chat_open { ui_debug(mut g) }
         if g.screen == SCR_NONE || g.chat_open { ui_chat(mut g) }
         ui_toast(mut g)

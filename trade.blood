@@ -1,0 +1,229 @@
+// trade.blood - villager professions, trade offers and the trading screen.
+namespace bloodhorizon
+
+@derive(Copy)
+pub struct Offer {
+    pub b1: u16
+    pub c1: u16
+    pub b2: u16
+    pub c2: u16
+    pub sell: u16
+    pub cs: u16
+    pub lvl: u8
+}
+
+pub fn prof_name(p: u8) -> str {
+    if p == 1u8 { return "Librarian" }
+    if p == 2u8 { return "Weaponsmith" }
+    if p == 3u8 { return "Cleric" }
+    if p == 4u8 { return "Butcher" }
+    "Farmer"
+}
+
+pub fn vlevel_name(l: u8) -> str {
+    if l == 1u8 { return "Apprentice" }
+    if l == 2u8 { return "Journeyman" }
+    if l == 3u8 { return "Expert" }
+    if l == 4u8 { return "Master" }
+    "Novice"
+}
+
+/// Level derived from lifetime villager experience.
+pub fn vlevel_for_xp(xp: i32) -> u8 {
+    if xp >= 150i32 { return 4u8 }
+    if xp >= 70i32 { return 3u8 }
+    if xp >= 30i32 { return 2u8 }
+    if xp >= 10i32 { return 1u8 }
+    0u8
+}
+
+fn offer_add(mut v: Vec<Offer>, g: Game, b1: str, c1: u16, b2: str, c2: u16, sell: str, cs: u16, lvl: u8) {
+    let i1 = resolve_item(g.reg, b1)
+    let i2 = if b2.len() > 0u64 { resolve_item(g.reg, b2) } else { 0u16 }
+    let is = resolve_item(g.reg, sell)
+    if i1 == 0u16 || is == 0u16 { return }
+    if b2.len() > 0u64 && i2 == 0u16 { return }
+    v.push(Offer { b1: i1, c1, b2: i2, c2, sell: is, cs, lvl })
+}
+
+/// Every offer a villager of this profession knows; ui filters by level.
+pub fn trade_offers(g: Game, prof: u8) -> Vec<Offer> {
+    let v = Vec.new<Offer>()
+    if prof == 0u8 {
+        offer_add(mut v, g, "wheat", 20u16, "", 0u16, "emerald", 1u16, 0u8)
+        offer_add(mut v, g, "potato", 26u16, "", 0u16, "emerald", 1u16, 0u8)
+        offer_add(mut v, g, "emerald", 1u16, "", 0u16, "bread", 6u16, 0u8)
+        offer_add(mut v, g, "pumpkin", 6u16, "", 0u16, "emerald", 1u16, 1u8)
+        offer_add(mut v, g, "emerald", 1u16, "", 0u16, "apple", 4u16, 1u8)
+        offer_add(mut v, g, "emerald", 3u16, "", 0u16, "golden_carrot", 3u16, 2u8)
+        offer_add(mut v, g, "emerald", 1u16, "", 0u16, "cooked_porkchop", 5u16, 2u8)
+        offer_add(mut v, g, "emerald", 4u16, "", 0u16, "cake", 1u16, 3u8)
+        offer_add(mut v, g, "emerald", 1u16, "", 0u16, "golden_apple", 1u16, 4u8)
+    } else if prof == 1u8 {
+        offer_add(mut v, g, "paper", 24u16, "", 0u16, "emerald", 1u16, 0u8)
+        offer_add(mut v, g, "emerald", 9u16, "", 0u16, "book", 1u16, 0u8)
+        offer_add(mut v, g, "emerald", 1u16, "", 0u16, "bookshelf", 1u16, 1u8)
+        offer_add(mut v, g, "emerald", 4u16, "", 0u16, "lantern", 1u16, 1u8)
+        offer_add(mut v, g, "emerald", 5u16, "", 0u16, "glass", 4u16, 2u8)
+        offer_add(mut v, g, "emerald", 3u16, "", 0u16, "compass", 1u16, 2u8)
+        offer_add(mut v, g, "emerald", 8u16, "", 0u16, "clock", 1u16, 3u8)
+        offer_add(mut v, g, "emerald", 12u16, "", 0u16, "name_tag", 1u16, 4u8)
+    } else if prof == 2u8 {
+        offer_add(mut v, g, "coal", 15u16, "", 0u16, "emerald", 1u16, 0u8)
+        offer_add(mut v, g, "emerald", 3u16, "", 0u16, "iron_ingot", 1u16, 0u8)
+        offer_add(mut v, g, "emerald", 7u16, "", 0u16, "iron_sword", 1u16, 1u8)
+        offer_add(mut v, g, "emerald", 5u16, "", 0u16, "iron_helmet", 1u16, 1u8)
+        offer_add(mut v, g, "emerald", 9u16, "", 0u16, "iron_chestplate", 1u16, 2u8)
+        offer_add(mut v, g, "emerald", 7u16, "", 0u16, "iron_leggings", 1u16, 2u8)
+        offer_add(mut v, g, "emerald", 5u16, "", 0u16, "iron_boots", 1u16, 2u8)
+        offer_add(mut v, g, "emerald", 16u16, "", 0u16, "diamond_sword", 1u16, 4u8)
+        offer_add(mut v, g, "emerald", 12u16, "", 0u16, "diamond_chestplate", 1u16, 4u8)
+    } else if prof == 3u8 {
+        offer_add(mut v, g, "rotten_flesh", 32u16, "", 0u16, "emerald", 1u16, 0u8)
+        offer_add(mut v, g, "emerald", 1u16, "", 0u16, "redstone", 2u16, 0u8)
+        offer_add(mut v, g, "emerald", 1u16, "", 0u16, "lapis_lazuli", 1u16, 0u8)
+        offer_add(mut v, g, "emerald", 3u16, "", 0u16, "glowstone", 1u16, 1u8)
+        offer_add(mut v, g, "emerald", 2u16, "", 0u16, "end_torch", 1u16, 1u8)
+        offer_add(mut v, g, "emerald", 4u16, "", 0u16, "ender_pearl", 1u16, 2u8)
+        offer_add(mut v, g, "emerald", 6u16, "", 0u16, "experience_bottle", 2u16, 3u8)
+        offer_add(mut v, g, "emerald", 24u16, "", 0u16, "end_crystal", 1u16, 4u8)
+    } else {
+        offer_add(mut v, g, "beef", 10u16, "", 0u16, "emerald", 1u16, 0u8)
+        offer_add(mut v, g, "mutton", 18u16, "", 0u16, "emerald", 1u16, 0u8)
+        offer_add(mut v, g, "chicken", 14u16, "", 0u16, "emerald", 1u16, 0u8)
+        offer_add(mut v, g, "emerald", 1u16, "", 0u16, "cooked_beef", 4u16, 0u8)
+        offer_add(mut v, g, "emerald", 1u16, "", 0u16, "cooked_porkchop", 4u16, 1u8)
+        offer_add(mut v, g, "emerald", 1u16, "", 0u16, "cooked_chicken", 4u16, 1u8)
+        offer_add(mut v, g, "emerald", 3u16, "", 0u16, "rabbit_stew", 1u16, 2u8)
+        offer_add(mut v, g, "emerald", 5u16, "", 0u16, "leather_chestplate", 1u16, 2u8)
+        offer_add(mut v, g, "emerald", 8u16, "", 0u16, "saddle", 1u16, 4u8)
+    }
+    v
+}
+
+/// Opens the trading screen for the villager at mobs index `idx`.
+pub fn trade_open(mut g: Game, idx: i64) needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if idx < 0i64 || idx.to_u64() >= g.mobs.len() { return }
+    if g.mobs[idx.to_u64()].kind != MOB_VILLAGER { return }
+    g.trade_mob = idx
+    g.trade_scroll = 0i32
+    g.screen = SCR_TRADE
+    g.mine_active = false
+    g.eating = false
+    g.eat_t = 0.0f32
+    play_sfx(mut g, "entity.villager.ambient", 0.6f32)
+}
+
+/// Called when the player presses Escape or closes the trade screen.
+pub fn trade_close(mut g: Game) {
+    g.trade_mob = -1i64
+    g.screen = SCR_NONE
+}
+
+/// Executes a trade for the currently open villager. Returns true on success.
+pub fn trade_do(mut g: Game, of: Offer) -> bool needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    if g.trade_mob < 0i64 || g.trade_mob.to_u64() >= g.mobs.len() { return false }
+    let idx = g.trade_mob.to_u64()
+    if g.mobs[idx].kind != MOB_VILLAGER { return false }
+    if inv_count(g.inv, of.b1) < of.c1.to_u32() { return false }
+    if of.b2 != 0u16 && inv_count(g.inv, of.b2) < of.c2.to_u32() { return false }
+    let _ = inv_remove(mut g.inv, of.b1, of.c1.to_u32())
+    if of.b2 != 0u16 { let _ = inv_remove(mut g.inv, of.b2, of.c2.to_u32()) }
+    let rem = inv_add(mut g.inv, g.reg, stack_new(of.sell, of.cs))
+    if rem.count > 0u16 { drop_item(mut g, g.px, g.py + 1.0f32, g.pz, rem, 0.0f32, 1.5f32, 0.0f32) }
+    let oldl = g.mobs[idx].vlvl
+    g.mobs[idx].vxp = g.mobs[idx].vxp + 2i32 + oldl.to_i32() * 2i32
+    let nl = vlevel_for_xp(g.mobs[idx].vxp)
+    if nl > oldl {
+        g.mobs[idx].vlvl = nl
+        chat_push(mut g, "Villager leveled up to ${vlevel_name(nl)}!", CC_GREEN)
+        play_sfx(mut g, "entity.player.levelup", 0.7f32)
+    } else {
+        play_sfx(mut g, "entity.villager.yes", 0.6f32)
+    }
+    true
+}
+
+pub fn ui_trade(mut g: Game) needs { OpenGL32, Winmm, std.sys.Fs, std.mem.Arena } {
+    let gw = g.gfx.gui_w.to_f32(); let gh = g.gfx.gui_h.to_f32()
+    gfx_rect(g.gfx, 0.0f32, 0.0f32, gw, gh, 0.0f32, 0.0f32, 0.0f32, 0.55f32)
+    if g.trade_mob < 0i64 || g.trade_mob.to_u64() >= g.mobs.len() {
+        trade_close(mut g)
+        return
+    }
+    let mi = g.trade_mob.to_u64()
+    if g.mobs[mi].kind != MOB_VILLAGER {
+        trade_close(mut g)
+        return
+    }
+    let prof = g.mobs[mi].prof
+    let vlvl = g.mobs[mi].vlvl
+    let all = trade_offers(g, prof)
+    // visible offers: those unlocked at this level
+    let vis = Vec.new<Offer>()
+    let i: u64 = 0u64
+    while i < all.len() {
+        if all[i].lvl <= vlvl { vis.push(all[i]) }
+        i = i + 1u64
+    }
+    let total = vis.len().to_i32()
+    let rows: i32 = 7i32
+    let max_scroll = if total > rows { total - rows } else { 0i32 }
+    if g.trade_scroll > max_scroll { g.trade_scroll = max_scroll }
+    if g.trade_scroll < 0i32 { g.trade_scroll = 0i32 }
+
+    let pw = 208.0f32
+    let ph = 196.0f32
+    let px = ((gw - pw) * 0.5f32).to_i32().to_f32()
+    let py = ((gh - ph) * 0.5f32).to_i32().to_f32()
+    ui_nine(mut g, "dialog", px, py, pw, ph)
+    gfx_text(mut g.gfx, px + 8.0f32, py + 7.0f32, "Villager - ${prof_name(prof)} (${vlevel_name(vlvl)})", 1.0f32, 0.55f32, 0.55f32, 0.55f32, 1.0f32, false)
+    gfx_text_right(mut g.gfx, px + pw - 8.0f32, py + 7.0f32, "XP ${g.mobs[mi].vxp}", 1.0f32, 0.35f32, 0.75f32, 0.35f32, 1.0f32, false)
+
+    let gx = px + 8.0f32
+    let gy = py + 24.0f32
+    let mut_r = 0i32
+    while mut_r < rows {
+        let idx = g.trade_scroll + mut_r
+        let ry = gy + mut_r.to_f32() * 19.0f32
+        if idx < total {
+            let of = vis[idx.to_u64()]
+            let hov = in_rect(g, gx, ry, pw - 16.0f32, 18.0f32)
+            gfx_rect(g.gfx, gx, ry, pw - 16.0f32, 18.0f32, 0.34f32, 0.34f32, 0.36f32, if hov { 0.9f32 } else { 0.55f32 })
+            let afford = inv_count(g.inv, of.b1) >= of.c1.to_u32() && (of.b2 == 0u16 || inv_count(g.inv, of.b2) >= of.c2.to_u32())
+            // inputs
+            gfx_draw_item(g.gfx, g.reg, of.b1, gx + 4.0f32, ry + 1.0f32, 16.0f32)
+            gfx_text(mut g.gfx, gx + 22.0f32, ry + 5.0f32, "${of.c1}", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+            let mut_sx = gx + 44.0f32
+            if of.b2 != 0u16 {
+                gfx_draw_item(g.gfx, g.reg, of.b2, mut_sx, ry + 1.0f32, 16.0f32)
+                gfx_text(mut g.gfx, mut_sx + 18.0f32, ry + 5.0f32, "${of.c2}", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+                mut_sx = mut_sx + 40.0f32
+            }
+            gfx_text(mut g.gfx, mut_sx, ry + 5.0f32, "->", 1.0f32, 0.8f32, 0.8f32, 0.8f32, 1.0f32, true)
+            gfx_draw_item(g.gfx, g.reg, of.sell, mut_sx + 26.0f32, ry + 1.0f32, 16.0f32)
+            gfx_text(mut g.gfx, mut_sx + 44.0f32, ry + 5.0f32, "${of.cs}", 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, true)
+            if !afford {
+                gfx_rect(g.gfx, gx, ry, pw - 16.0f32, 18.0f32, 0.0f32, 0.0f32, 0.0f32, 0.35f32)
+            }
+            if hov && g.lmb_press {
+                let _ = trade_do(mut g, of)
+            }
+        } else {
+            gfx_rect(g.gfx, gx, ry, pw - 16.0f32, 18.0f32, 0.25f32, 0.25f32, 0.27f32, 0.35f32)
+        }
+        mut_r = mut_r + 1i32
+    }
+    // paging
+    let fy = py + 160.0f32
+    if ui_button(mut g, gx, fy, 44.0f32, 18.0f32, "< Prev", g.trade_scroll > 0i32, g.trade_scroll > 0i32) {
+        if g.trade_scroll > 0i32 { g.trade_scroll = g.trade_scroll - 1i32 }
+    }
+    if ui_button(mut g, px + pw - 52.0f32, fy, 44.0f32, 18.0f32, "Next >", g.trade_scroll < max_scroll, g.trade_scroll < max_scroll) {
+        if g.trade_scroll < max_scroll { g.trade_scroll = g.trade_scroll + 1i32 }
+    }
+    gfx_text_centered(mut g.gfx, px + pw * 0.5f32, fy + 5.0f32, "${total} offers  |  row ${g.trade_scroll + 1i32}/${max_scroll + 1i32}", 1.0f32, 0.85f32, 0.85f32, 0.85f32, 1.0f32, false)
+    gfx_text_centered(mut g.gfx, px + pw * 0.5f32, fy + 24.0f32, "Click a trade to buy  |  Esc to close", 1.0f32, 0.7f32, 0.7f32, 0.7f32, 1.0f32, true)
+    let em = resolve_item(g.reg, "emerald")
+    gfx_text_centered(mut g.gfx, gw * 0.5f32, py + ph + 8.0f32, "Emeralds in inventory: ${inv_count(g.inv, em)}", 1.0f32, 0.75f32, 0.95f32, 0.75f32, 1.0f32, true)
+}

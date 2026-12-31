@@ -178,6 +178,7 @@ pub fn break_block(mut g: Game, x: i32, y: i32, z: i32) needs { Winmm, std.sys.F
     let bd = g.reg.blocks[id.to_u64()]
     if bd.hardness < 0.0f32 { return }
     world_set_block(mut g.w, g.reg, x, y, z, 0u16, true)
+    red_remove(mut g, x, y, z)
     play_sfx(mut g, block_sound(g.reg, id, "break"), 0.8f32)
     g.stats.mined = g.stats.mined + 1u64
     if g.gamemode == GM_CREATIVE {
@@ -714,11 +715,38 @@ fn player_use(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
     if g.gamemode == GM_SPECTATOR { return }
     let held = g.inv.slots[g.inv.sel.to_u64()]
     let opened = false
+    if g.rmb_press {
+        // villagers open their trade screen before block interaction
+        let eye = g.py + eye_height(g)
+        let vd = view_dir(g.yaw, g.pitch)
+        let vi: u64 = 0u64
+        let vbest: i64 = -1i64
+        let vt: f32 = 1.0e9f32
+        while vi < g.mobs.len() {
+            if g.mobs[vi].kind == MOB_VILLAGER {
+                let mx = g.mobs[vi].x - g.px
+                let my = g.mobs[vi].y + 1.0f32 - eye
+                let mz = g.mobs[vi].z - g.pz
+                let along = mx * vd.0 + my * vd.1 + mz * vd.2
+                if along > 0.1f32 && along < 4.5f32 {
+                    let l2 = mx * mx + my * my + mz * mz
+                    if l2 - along * along < 0.85f32 * 0.85f32 && along < vt { vt = along; vbest = vi.to_i64() }
+                }
+            }
+            vi = vi + 1u64
+        }
+        if vbest >= 0i64 {
+            trade_open(mut g, vbest)
+            return
+        }
+    }
     if g.rmb_press && g.target_hit.hit {
         let tx = g.target_hit.bx; let ty = g.target_hit.by; let tz = g.target_hit.bz
         let tid = world_get_block(g.w, tx, ty, tz)
         let tname = g.reg.blocks[tid.to_u64()].name
-        if tname == "crafting_table" {
+        if red_use(mut g, tx, ty, tz) {
+            opened = true
+        } else if tname == "crafting_table" {
             g.craft_size = 3i32
             g.screen = SCR_TABLE
             g.mine_active = false
@@ -788,6 +816,7 @@ fn player_use(mut g: Game, dt: f32) needs { Winmm, std.sys.Fs, std.mem.Arena } {
                 if ok && (nbd.flags & BF_LIQUID) != 0u16 && block_overlaps_player(g, nx, ny, nz) { ok = false }
                 if ok {
                     world_set_block(mut g.w, g.reg, nx, ny, nz, bid, true)
+                    red_on_place(mut g, nx, ny, nz, bid)
                     play_sfx(mut g, block_sound(g.reg, bid, "place"), 0.7f32)
                     if g.gamemode != GM_CREATIVE { inv_consume_selected(mut g.inv, 1u16) }
                     g.stats.placed = g.stats.placed + 1u64

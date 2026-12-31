@@ -1,0 +1,453 @@
+// redstone.blood - redstone power simulation, interactive components and overlays.
+// The world stores block ids only; redstone state lives here in a parallel cell list.
+namespace bloodhorizon
+
+pub const RK_DUST: u8 = 0
+pub const RK_TORCH: u8 = 1
+pub const RK_LEVER: u8 = 2
+pub const RK_BUTTON: u8 = 3
+pub const RK_PLATE: u8 = 4
+pub const RK_REPEATER: u8 = 5
+pub const RK_COMPARATOR: u8 = 6
+pub const RK_LAMP: u8 = 7
+pub const RK_PISTON: u8 = 8
+pub const RK_STICKY: u8 = 9
+pub const RK_BLOCK: u8 = 10
+pub const RK_DAYLIGHT: u8 = 11
+
+@derive(Copy)
+pub struct RedCell {
+    pub x: i32
+    pub y: i32
+    pub z: i32
+    pub kind: u8
+    pub power: u8
+    pub on: bool
+    pub t: f32
+    pub dir: u8
+    pub meta: u8
+}
+
+/// Block id by name (0 if unknown).
+pub fn block_id(g: Game, name: str) -> u16 {
+    g.reg.block_ids.lookup(name) ?? 0u16
+}
+
+/// Maps a block name to a redstone cell kind (-1 = not a redstone block).
+pub fn red_kind_of(reg: Registry, bid: u16) -> i32 {
+    if bid == 0u16 { return -1i32 }
+    let nm = reg.blocks[bid.to_u64()].name
+    if nm == "redstone_wire" { return RK_DUST.to_i32() }
+    if nm == "redstone_torch" || nm == "redstone_wall_torch" { return RK_TORCH.to_i32() }
+    if nm == "lever" { return RK_LEVER.to_i32() }
+    if nm == "stone_button" || nm == "oak_button" || nm == "spruce_button" || nm == "birch_button" || nm == "jungle_button" || nm == "acacia_button" || nm == "cherry_button" || nm == "dark_oak_button" || nm == "pale_oak_button" || nm == "mangrove_button" || nm == "poplar_button" || nm == "bamboo_button" || nm == "crimson_button" || nm == "warped_button" || nm == "polished_blackstone_button" { return RK_BUTTON.to_i32() }
+    if nm == "stone_pressure_plate" || nm == "oak_pressure_plate" || nm == "spruce_pressure_plate" || nm == "birch_pressure_plate" || nm == "jungle_pressure_plate" || nm == "acacia_pressure_plate" || nm == "cherry_pressure_plate" || nm == "dark_oak_pressure_plate" || nm == "pale_oak_pressure_plate" || nm == "mangrove_pressure_plate" || nm == "poplar_pressure_plate" || nm == "bamboo_pressure_plate" || nm == "crimson_pressure_plate" || nm == "warped_pressure_plate" || nm == "polished_blackstone_pressure_plate" || nm == "light_weighted_pressure_plate" || nm == "heavy_weighted_pressure_plate" { return RK_PLATE.to_i32() }
+    if nm == "repeater" { return RK_REPEATER.to_i32() }
+    if nm == "comparator" { return RK_COMPARATOR.to_i32() }
+    if nm == "redstone_lamp" { return RK_LAMP.to_i32() }
+    if nm == "piston" { return RK_PISTON.to_i32() }
+    if nm == "sticky_piston" { return RK_STICKY.to_i32() }
+    if nm == "redstone_block" { return RK_BLOCK.to_i32() }
+    if nm == "daylight_detector" { return RK_DAYLIGHT.to_i32() }
+    -1i32
+}
+
+fn rdir_dx(d: u8) -> i32 {
+    if d == 0u8 { 1i32 } else if d == 1u8 { -1i32 } else { 0i32 }
+}
+
+fn rdir_dz(d: u8) -> i32 {
+    if d == 2u8 { 1i32 } else if d == 3u8 { -1i32 } else { 0i32 }
+}
+
+fn red_cell(x: i32, y: i32, z: i32, kind: u8, dir: u8) -> RedCell {
+    RedCell { x, y, z, kind, power: 0u8, on: false, t: 0.0f32, dir, meta: 1u8 }
+}
+
+pub fn red_find(g: Game, x: i32, y: i32, z: i32) -> i64 {
+    let i: u64 = 0u64
+    while i < g.red.len() {
+        let c = g.red[i]
+        if c.x == x && c.y == y && c.z == z { return i.to_i64() }
+        i = i + 1u64
+    }
+    -1i64
+}
+
+pub fn red_remove(mut g: Game, x: i32, y: i32, z: i32) {
+    let fi = red_find(g, x, y, z)
+    if fi >= 0i64 {
+        let _ = vec_swap_remove(mut g.red, fi.to_u64())
+        g.red_dirty = true
+    }
+}
+
+/// Adds or retypes a redstone cell. Returns its index.
+pub fn red_ensure(mut g: Game, x: i32, y: i32, z: i32, kind: u8, dir: u8) -> i64 {
+    let fi = red_find(g, x, y, z)
+    if fi >= 0i64 {
+        let c = g.red[fi.to_u64()]
+        if c.kind != kind {
+            let nc = red_cell(x, y, z, kind, dir)
+            g.red[fi.to_u64()] = nc
+            g.red_dirty = true
+        }
+        return fi
+    }
+    g.red.push(red_cell(x, y, z, kind, dir))
+    g.red_dirty = true
+    (g.red.len() - 1u64).to_i64()
+}
+
+/// Direction a player-facing component outputs toward, from the player's yaw.
+pub fn red_dir_from_yaw(yaw: f32) -> u8 {
+    let yr = yaw * 0.017453292f32
+    let fx = -std.f32.sin(yr)
+    let fz = std.f32.cos(yr)
+    if std.f32.abs(fx) > std.f32.abs(fz) {
+        if fx > 0.0f32 { return 0u8 }
+        return 1u8
+    }
+    if fz > 0.0f32 { return 2u8 }
+    3u8
+}
+
+/// Power a cell emits as a source (0 for dust/consumers; dust handled by callers).
+fn red_emit(c: RedCell) -> u8 {
+    if c.kind == RK_TORCH { return if c.on { 15u8 } else { 0u8 } }
+    if c.kind == RK_LEVER || c.kind == RK_BUTTON || c.kind == RK_PLATE { return if c.on { 15u8 } else { 0u8 } }
+    if c.kind == RK_BLOCK { return 15u8 }
+    if c.kind == RK_REPEATER || c.kind == RK_COMPARATOR { return if c.on { c.power } else { 0u8 } }
+    if c.kind == RK_DAYLIGHT { return c.power }
+    0u8
+}
+
+/// Power neighbour cell `n` delivers into the target cell (tx,ty,tz).
+fn red_feed(n: RedCell, tx: i32, ty: i32, tz: i32) -> u8 {
+    if n.kind == RK_DUST { return n.power }
+    if n.kind == RK_REPEATER || n.kind == RK_COMPARATOR {
+        if n.x + rdir_dx(n.dir) == tx && n.y == ty && n.z + rdir_dz(n.dir) == tz {
+            return if n.on { n.power } else { 0u8 }
+        }
+        return 0u8
+    }
+    red_emit(n)
+}
+
+/// Total power arriving at a consumer position from all six neighbours.
+pub fn red_input(g: Game, x: i32, y: i32, z: i32) -> u8 {
+    let mut_best: u8 = 0u8
+    let k: i32 = 0i32
+    while k < 6i32 {
+        let nx = x + (if k == 0i32 { 1i32 } else if k == 1i32 { -1i32 } else { 0i32 })
+        let ny = y + (if k == 2i32 { 1i32 } else if k == 3i32 { -1i32 } else { 0i32 })
+        let nz = z + (if k == 4i32 { 1i32 } else if k == 5i32 { -1i32 } else { 0i32 })
+        let ni = red_find(g, nx, ny, nz)
+        if ni >= 0i64 {
+            let n = g.red[ni.to_u64()]
+            let f = if n.kind == RK_DUST { n.power } else { red_feed(n, x, y, z) }
+            if f > mut_best { mut_best = f }
+        }
+        k = k + 1i32
+    }
+    mut_best
+}
+
+/// Signal strength sitting on a cell itself (dust power, source output, diode output).
+fn red_at_power(g: Game, x: i32, y: i32, z: i32) -> u8 {
+    let ni = red_find(g, x, y, z)
+    if ni < 0i64 { return 0u8 }
+    let n = g.red[ni.to_u64()]
+    if n.kind == RK_DUST { return n.power }
+    red_emit(n)
+}
+
+fn red_dust_calc(g: Game, i: u64) -> u8 {
+    let c = g.red[i]
+    let mut_best: u8 = 0u8
+    let k: i32 = 0i32
+    while k < 6i32 {
+        let nx = c.x + (if k == 0i32 { 1i32 } else if k == 1i32 { -1i32 } else { 0i32 })
+        let ny = c.y + (if k == 2i32 { 1i32 } else if k == 3i32 { -1i32 } else { 0i32 })
+        let nz = c.z + (if k == 4i32 { 1i32 } else if k == 5i32 { -1i32 } else { 0i32 })
+        let ni = red_find(g, nx, ny, nz)
+        if ni >= 0i64 {
+            let n = g.red[ni.to_u64()]
+            let f: u8 = if n.kind == RK_DUST {
+                if n.power > 1u8 { n.power - 1u8 } else { 0u8 }
+            } else {
+                red_feed(n, c.x, c.y, c.z)
+            }
+            if f > mut_best { mut_best = f }
+        }
+        k = k + 1i32
+    }
+    mut_best
+}
+
+/// A redstone torch standing on (x,y-1,z) turns off when that block is powered.
+fn red_torch_input(g: Game, x: i32, y: i32, z: i32) -> u8 {
+    let mut_best: u8 = 0u8
+    let k: i32 = 0i32
+    while k < 4i32 {
+        let nx = x + (if k == 0i32 { 1i32 } else if k == 1i32 { -1i32 } else { 0i32 })
+        let nz = z + (if k == 2i32 { 1i32 } else if k == 3i32 { -1i32 } else { 0i32 })
+        let ni = red_find(g, nx, y - 1i32, nz)
+        if ni >= 0i64 {
+            let n = g.red[ni.to_u64()]
+            if n.kind != RK_TORCH && n.kind != RK_LAMP && n.kind != RK_PISTON && n.kind != RK_STICKY {
+                let f = if n.kind == RK_DUST { n.power } else { red_emit(n) }
+                if f > mut_best { mut_best = f }
+            }
+        }
+        k = k + 1i32
+    }
+    mut_best
+}
+
+fn red_pushable(reg: Registry, bid: u16) -> bool {
+    if bid == 0u16 { return false }
+    let bd = reg.blocks[bid.to_u64()]
+    if (bd.flags & BF_LIQUID) != 0u16 { return false }
+    if (bd.flags & BF_AIR) != 0u16 { return false }
+    let nm = bd.name
+    if nm == "bedrock" || nm == "obsidian" || nm == "crying_obsidian" || nm == "end_portal_frame" || nm == "reinforced_deepslate" || nm == "barrier" || nm == "command_block" || nm == "chain_command_block" || nm == "repeating_command_block" { return false }
+    true
+}
+
+fn red_cell_blocked(g: Game, x: i32, y: i32, z: i32) -> bool {
+    red_find(g, x, y, z) >= 0i64
+}
+
+pub fn red_recompute(mut g: Game) {
+    g.red_dirty = false
+    let pass: i32 = 0i32
+    let mut_changed = true
+    while pass < 14i32 && mut_changed {
+        mut_changed = false
+        let n = g.red.len()
+        let i: u64 = 0u64
+        while i < n && i < g.red.len() {
+            let c = g.red[i]
+            if c.kind == RK_DUST {
+                let p = red_dust_calc(g, i)
+                if p != c.power { g.red[i].power = p; mut_changed = true }
+            } else if c.kind == RK_TORCH {
+                let want = red_torch_input(g, c.x, c.y, c.z) == 0u8
+                if want != c.on { g.red[i].on = want; mut_changed = true }
+            } else if c.kind == RK_REPEATER {
+                if c.power != 15u8 { g.red[i].power = 15u8; mut_changed = true }
+            } else if c.kind == RK_COMPARATOR {
+                let bx = c.x - rdir_dx(c.dir); let bz = c.z - rdir_dz(c.dir)
+                let inp = red_at_power(g, bx, c.y, bz)
+                let lx = c.x + (if c.dir == 2u8 { 1i32 } else if c.dir == 3u8 { -1i32 } else { 0i32 })
+                let lz = c.z + (if c.dir == 0u8 { 1i32 } else if c.dir == 1u8 { -1i32 } else { 0i32 })
+                let rx = c.x - (if c.dir == 2u8 { 1i32 } else if c.dir == 3u8 { -1i32 } else { 0i32 })
+                let rz = c.z - (if c.dir == 0u8 { 1i32 } else if c.dir == 1u8 { -1i32 } else { 0i32 })
+                let s1 = red_at_power(g, lx, c.y, lz)
+                let s2 = red_at_power(g, rx, c.y, rz)
+                let side: u8 = if s1 > s2 { s1 } else { s2 }
+                let want_on = inp > 0u8 && (inp >= side || c.meta == 1u8)
+                let out: u8 = if want_on { inp } else { 0u8 }
+                if want_on != c.on || out != c.power {
+                    g.red[i].on = want_on
+                    g.red[i].power = out
+                    mut_changed = true
+                }
+            } else if c.kind == RK_LAMP {
+                let want = red_input(g, c.x, c.y, c.z) > 0u8
+                if want != c.on { g.red[i].on = want; mut_changed = true }
+            } else if c.kind == RK_PISTON || c.kind == RK_STICKY {
+                let want = red_input(g, c.x, c.y, c.z) > 0u8
+                if want != c.on {
+                    if want {
+                        let dx = rdir_dx(c.dir); let dz = rdir_dz(c.dir)
+                        let fx = c.x + dx; let fy = c.y; let fz = c.z + dz
+                        let front = world_get_block(g.w, fx, fy, fz)
+                        if front == 0u16 || (g.reg.blocks[front.to_u64()].flags & BF_REPLACEABLE) != 0u16 {
+                            g.red[i].on = true; mut_changed = true
+                        } else if red_pushable(g.reg, front) && !red_cell_blocked(g, fx, fy, fz) {
+                            let bx = fx + dx; let bz = fz + dz
+                            let beyond = world_get_block(g.w, bx, fy, bz)
+                            if beyond == 0u16 || (g.reg.blocks[beyond.to_u64()].flags & BF_REPLACEABLE) != 0u16 {
+                                world_set_block(mut g.w, g.reg, bx, fy, bz, front, true)
+                                world_set_block(mut g.w, g.reg, fx, fy, fz, 0u16, true)
+                                g.red[i].on = true; mut_changed = true
+                            }
+                        }
+                    } else {
+                        g.red[i].on = false; mut_changed = true
+                        if c.kind == RK_STICKY {
+                            let dx = rdir_dx(c.dir); let dz = rdir_dz(c.dir)
+                            let fx = c.x + dx; let fz = c.z + dz
+                            let bx = fx + dx; let bz = fz + dz
+                            if world_get_block(g.w, fx, c.y, fz) == 0u16 && !red_cell_blocked(g, fx, c.y, fz) {
+                                let beyond = world_get_block(g.w, bx, c.y, bz)
+                                if red_pushable(g.reg, beyond) && !red_cell_blocked(g, bx, c.y, bz) {
+                                    world_set_block(mut g.w, g.reg, fx, c.y, fz, beyond, true)
+                                    world_set_block(mut g.w, g.reg, bx, c.y, bz, 0u16, true)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            i = i + 1u64
+        }
+        pass = pass + 1i32
+    }
+}
+
+fn red_plate_pressed(g: Game, x: i32, y: i32, z: i32) -> bool {
+    let fx = x.to_f32(); let fz = z.to_f32(); let fy = y.to_f32()
+    if g.px >= fx - 0.1f32 && g.px <= fx + 1.1f32 && g.pz >= fz - 0.1f32 && g.pz <= fz + 1.1f32 && g.py >= fy - 0.1f32 && g.py <= fy + 1.2f32 { return true }
+    let i: u64 = 0u64
+    while i < g.mobs.len() {
+        let m = g.mobs[i]
+        if m.x >= fx - 0.1f32 && m.x <= fx + 1.1f32 && m.z >= fz - 0.1f32 && m.z <= fz + 1.1f32 && m.y >= fy - 0.1f32 && m.y <= fy + 1.2f32 { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+pub fn red_tick(mut g: Game, dt: f32) {
+    let n = g.red.len()
+    let i: u64 = 0u64
+    while i < n && i < g.red.len() {
+        let c = g.red[i]
+        if c.kind == RK_BUTTON {
+            if c.on {
+                g.red[i].t = c.t - dt
+                if g.red[i].t <= 0.0f32 {
+                    g.red[i].on = false
+                    g.red[i].t = 0.0f32
+                    g.red_dirty = true
+                }
+            }
+        } else if c.kind == RK_PLATE {
+            let want = red_plate_pressed(g, c.x, c.y, c.z)
+            if want != c.on { g.red[i].on = want; g.red_dirty = true }
+        } else if c.kind == RK_REPEATER {
+            let bx = c.x - rdir_dx(c.dir); let bz = c.z - rdir_dz(c.dir)
+            let inp = red_at_power(g, bx, c.y, bz)
+            let want = inp > 0u8
+            if want != c.on {
+                g.red[i].t = c.t + dt
+                let delay: f32 = 0.15f32 * (c.meta.to_f32())
+                if g.red[i].t >= delay {
+                    g.red[i].on = want
+                    g.red[i].t = 0.0f32
+                    g.red_dirty = true
+                }
+            } else if c.t != 0.0f32 {
+                g.red[i].t = 0.0f32
+            }
+        } else if c.kind == RK_DAYLIGHT {
+            let np = (clamp_f32(g.day_light, 0.0f32, 1.0f32) * 15.0f32).to_u8()
+            if np != c.power { g.red[i].power = np; g.red_dirty = true }
+        }
+        i = i + 1u64
+    }
+    if g.red_dirty { red_recompute(mut g) }
+}
+
+/// Registers a redstone cell when a player places the block. dir faces away from the player.
+pub fn red_on_place(mut g: Game, x: i32, y: i32, z: i32, bid: u16) {
+    let k = red_kind_of(g.reg, bid)
+    if k < 0i32 { return }
+    let dir = red_dir_from_yaw(g.yaw)
+    let _ = red_ensure(mut g, x, y, z, k.to_u8(), dir)
+    g.red_dirty = true
+}
+
+/// Right-click handling for redstone components. Returns true when consumed.
+pub fn red_use(mut g: Game, x: i32, y: i32, z: i32) -> bool needs { Winmm, std.sys.Fs, std.mem.Arena } {
+    let fi = red_find(g, x, y, z)
+    if fi < 0i64 { return false }
+    let c = g.red[fi.to_u64()]
+    if c.kind == RK_LEVER {
+        g.red[fi.to_u64()].on = !c.on
+        g.red_dirty = true
+        play_sfx(mut g, "block.lever.click", 0.6f32)
+        return true
+    }
+    if c.kind == RK_BUTTON {
+        if !c.on {
+            g.red[fi.to_u64()].on = true
+            g.red[fi.to_u64()].t = 1.0f32
+            g.red_dirty = true
+            play_sfx(mut g, "block.stone_button.click_on", 0.6f32)
+        }
+        return true
+    }
+    if c.kind == RK_REPEATER {
+        let nm: u8 = if c.meta >= 4u8 { 1u8 } else { c.meta + 1u8 }
+        g.red[fi.to_u64()].meta = nm
+        play_sfx(mut g, "ui.button.click", 0.5f32)
+        return true
+    }
+    if c.kind == RK_COMPARATOR {
+        g.red[fi.to_u64()].meta = if c.meta == 0u8 { 1u8 } else { 0u8 }
+        play_sfx(mut g, "ui.button.click", 0.5f32)
+        return true
+    }
+    if c.kind == RK_DUST || c.kind == RK_TORCH || c.kind == RK_PLATE || c.kind == RK_LAMP || c.kind == RK_PISTON || c.kind == RK_STICKY || c.kind == RK_BLOCK || c.kind == RK_DAYLIGHT {
+        return true
+    }
+    false
+}
+
+/// Draws glow overlays for powered components and wires.
+pub fn red_render(mut g: Game) needs { OpenGL32 } {
+    if g.red.len() == 0u64 { return }
+    OpenGL32.gl_disable(GL_TEXTURE_2D)
+    OpenGL32.gl_disable(GL_ALPHA_TEST)
+    OpenGL32.gl_disable(GL_CULL_FACE)
+    OpenGL32.gl_enable(GL_BLEND)
+    OpenGL32.gl_blend_func(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+    let i: u64 = 0u64
+    while i < g.red.len() {
+        let c = g.red[i]
+        let dx = c.x.to_f32() - g.px; let dz = c.z.to_f32() - g.pz
+        if dx * dx + dz * dz < 48.0f32 * 48.0f32 {
+            let x0 = c.x.to_f32(); let y0 = c.y.to_f32(); let z0 = c.z.to_f32()
+            if c.kind == RK_DUST && c.power > 0u8 {
+                let k = c.power.to_f32() / 15.0f32
+                let r = 0.55f32 + 0.45f32 * k; let gg = 0.06f32 + 0.16f32 * k; let b = 0.05f32 + 0.08f32 * k
+                let e = 0.03f32
+                red_box(x0 - e, y0, z0 - e, x0 + 1.0f32 + e, y0 + 0.06f32, z0 + 1.0f32 + e, r, gg, b, 0.92f32)
+            } else if c.kind == RK_LAMP && c.on {
+                red_box(x0 - 0.01f32, y0 - 0.01f32, z0 - 0.01f32, x0 + 1.01f32, y0 + 1.01f32, z0 + 1.01f32, 1.0f32, 0.86f32, 0.42f32, 0.88f32)
+            } else if c.kind == RK_TORCH && c.on {
+                red_box(x0 + 0.36f32, y0 + 0.55f32, z0 + 0.36f32, x0 + 0.64f32, y0 + 0.82f32, z0 + 0.64f32, 1.0f32, 0.2f32, 0.12f32, 0.95f32)
+            } else if c.kind == RK_LEVER && c.on {
+                red_box(x0 + 0.38f32, y0 + 0.55f32, z0 + 0.38f32, x0 + 0.62f32, y0 + 0.72f32, z0 + 0.62f32, 1.0f32, 0.25f32, 0.15f32, 0.9f32)
+            } else if c.kind == RK_REPEATER && c.on {
+                red_box(x0 + 0.3f32, y0 + 0.05f32, z0 + 0.3f32, x0 + 0.7f32, y0 + 0.12f32, z0 + 0.7f32, 1.0f32, 0.15f32, 0.1f32, 0.9f32)
+            }
+        }
+        i = i + 1u64
+    }
+    OpenGL32.gl_disable(GL_BLEND)
+    OpenGL32.gl_enable(GL_CULL_FACE)
+    OpenGL32.gl_enable(GL_ALPHA_TEST)
+    OpenGL32.gl_enable(GL_TEXTURE_2D)
+}
+
+fn red_box(x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32, r: f32, gg: f32, b: f32, a: f32) needs { OpenGL32 } {
+    OpenGL32.gl_color4f(r, gg, b, a)
+    OpenGL32.gl_begin(GL_QUADS)
+    // top
+    OpenGL32.gl_vertex3f(x0, y1, z0); OpenGL32.gl_vertex3f(x0, y1, z1); OpenGL32.gl_vertex3f(x1, y1, z1); OpenGL32.gl_vertex3f(x1, y1, z0)
+    // bottom
+    OpenGL32.gl_vertex3f(x0, y0, z1); OpenGL32.gl_vertex3f(x0, y0, z0); OpenGL32.gl_vertex3f(x1, y0, z0); OpenGL32.gl_vertex3f(x1, y0, z1)
+    // +x
+    OpenGL32.gl_vertex3f(x1, y0, z0); OpenGL32.gl_vertex3f(x1, y1, z0); OpenGL32.gl_vertex3f(x1, y1, z1); OpenGL32.gl_vertex3f(x1, y0, z1)
+    // -x
+    OpenGL32.gl_vertex3f(x0, y0, z1); OpenGL32.gl_vertex3f(x0, y1, z1); OpenGL32.gl_vertex3f(x0, y1, z0); OpenGL32.gl_vertex3f(x0, y0, z0)
+    // +z
+    OpenGL32.gl_vertex3f(x1, y0, z1); OpenGL32.gl_vertex3f(x1, y1, z1); OpenGL32.gl_vertex3f(x0, y1, z1); OpenGL32.gl_vertex3f(x0, y0, z1)
+    // -z
+    OpenGL32.gl_vertex3f(x0, y0, z0); OpenGL32.gl_vertex3f(x0, y1, z0); OpenGL32.gl_vertex3f(x1, y1, z0); OpenGL32.gl_vertex3f(x1, y0, z0)
+    OpenGL32.gl_end()
+}

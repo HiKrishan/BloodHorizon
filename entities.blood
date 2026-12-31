@@ -167,7 +167,8 @@ pub const MOB_PIG: u8 = 4
 pub const MOB_COW: u8 = 5
 pub const MOB_SHEEP: u8 = 6
 pub const MOB_CHICKEN: u8 = 7
-pub const MOB_KINDS: u64 = 8u64
+pub const MOB_VILLAGER: u8 = 8
+pub const MOB_KINDS: u64 = 9u64
 
 @derive(Copy)
 pub struct Mob {
@@ -190,6 +191,9 @@ pub struct Mob {
     pub fuse: f32
     pub panic: f32
     pub burning: f32
+    pub prof: u8
+    pub vlvl: u8
+    pub vxp: i32
 }
 
 pub fn mob_name(kind: u8) -> str {
@@ -200,6 +204,7 @@ pub fn mob_name(kind: u8) -> str {
     if kind == MOB_PIG { return "pig" }
     if kind == MOB_COW { return "cow" }
     if kind == MOB_SHEEP { return "sheep" }
+    if kind == MOB_VILLAGER { return "villager" }
     "chicken"
 }
 
@@ -211,6 +216,7 @@ pub fn mob_hp(kind: u8) -> f32 {
     if kind == MOB_PIG { return 10.0f32 }
     if kind == MOB_COW { return 10.0f32 }
     if kind == MOB_SHEEP { return 8.0f32 }
+    if kind == MOB_VILLAGER { return 20.0f32 }
     4.0f32
 }
 
@@ -241,6 +247,7 @@ pub fn mob_height(kind: u8) -> f32 {
     if kind == MOB_PIG { return 0.9f32 }
     if kind == MOB_COW { return 1.35f32 }
     if kind == MOB_SHEEP { return 1.25f32 }
+    if kind == MOB_VILLAGER { return 1.95f32 }
     0.65f32
 }
 
@@ -261,6 +268,7 @@ pub fn mob_color(kind: u8) -> (f32, f32, f32) {
     if kind == MOB_PIG { return (0.90f32, 0.60f32, 0.60f32) }
     if kind == MOB_COW { return (0.36f32, 0.26f32, 0.20f32) }
     if kind == MOB_SHEEP { return (0.92f32, 0.92f32, 0.90f32) }
+    if kind == MOB_VILLAGER { return (0.46f32, 0.30f32, 0.20f32) }
     (0.94f32, 0.94f32, 0.90f32)
 }
 
@@ -272,6 +280,7 @@ pub fn mob_head_color(kind: u8) -> (f32, f32, f32) {
     if kind == MOB_PIG { return (0.95f32, 0.66f32, 0.66f32) }
     if kind == MOB_COW { return (0.40f32, 0.30f32, 0.24f32) }
     if kind == MOB_SHEEP { return (0.60f32, 0.52f32, 0.46f32) }
+    if kind == MOB_VILLAGER { return (0.82f32, 0.64f32, 0.50f32) }
     (0.96f32, 0.96f32, 0.92f32)
 }
 
@@ -281,7 +290,7 @@ pub fn mob_new(kind: u8, x: f32, y: f32, z: f32) -> Mob {
         kind, x, y, z, vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, yaw: 0.0f32,
         hp, max_hp: hp, on_ground: false, hurt_t: 0.0f32, attack_cd: 0.0f32,
         ai_t: 0.0f32, wander_x: 0.0f32, wander_z: 0.0f32, fuse: 0.0f32,
-        panic: 0.0f32, burning: 0.0f32,
+        panic: 0.0f32, burning: 0.0f32, prof: 0u8, vlvl: 0u8, vxp: 0i32,
     }
 }
 

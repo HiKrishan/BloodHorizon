@@ -256,7 +256,7 @@ pub fn save_world(g: Game) -> bool needs { std.sys.Fs } {
     while m < g.mobs.len() {
         let mo = g.mobs[m]
         mb.push_u64(mo.kind.to_u64()); mb.push_str(" ")
-        mb.push_str("${fmt_f32_2(mo.x)} ${fmt_f32_2(mo.y)} ${fmt_f32_2(mo.z)} ${fmt_f32_1(mo.hp)}\n")
+        mb.push_str("${fmt_f32_2(mo.x)} ${fmt_f32_2(mo.y)} ${fmt_f32_2(mo.z)} ${fmt_f32_1(mo.hp)} ${mo.prof} ${mo.vlvl} ${mo.vxp}\n")
         m = m + 1u64
     }
     if !write_bytes("${dir}/mobs.txt", mb.into_vec()) { return false }
@@ -268,7 +268,17 @@ pub fn save_world(g: Game) -> bool needs { std.sys.Fs } {
         ib.push_str("${fmt_f32_2(it.x)} ${fmt_f32_2(it.y)} ${fmt_f32_2(it.z)} ${it.stack.item} ${it.stack.count} ${it.stack.dmg}\n")
         t = t + 1u64
     }
-    write_bytes("${dir}/items.txt", ib.into_vec())
+    let items_ok = write_bytes("${dir}/items.txt", ib.into_vec())
+    // redstone cells
+    let rb = std.bytes.Bytes.with_capacity(256u64)
+    let ri: u64 = 0u64
+    while ri < g.red.len() {
+        let rc = g.red[ri]
+        rb.push_str("${rc.x} ${rc.y} ${rc.z} ${rc.kind} ${rc.power} ${if rc.on { 1i32 } else { 0i32 }} ${fmt_f32_2(rc.t)} ${rc.dir} ${rc.meta}\n")
+        ri = ri + 1u64
+    }
+    let red_ok = write_bytes("${dir}/redstone.txt", rb.into_vec())
+    items_ok && red_ok
 }
 
 /// Resets all per-world state and prepares a fresh world (no chunks generated yet).
@@ -290,6 +300,10 @@ pub fn reset_world_state(mut g: Game, name: str, disp: str, seed: u64) {
     g.furnaces = Vec.new<Furnace>()
     g.furnace_keys = Vec.new<u64>()
     g.open_furnace = -1i64
+    g.red = Vec.new<RedCell>()
+    g.red_dirty = false
+    g.trade_mob = -1i64
+    g.trade_scroll = 0i32
     g.air = 15.0f32
     g.fall_start_y = 90.0f32
     g.mine_active = false
@@ -465,6 +479,11 @@ pub fn load_world(mut g: Game, name: str) -> bool needs { std.sys.Fs } {
                 if kind.to_u64() < MOB_KINDS {
                     let m = mob_new(kind, pf32(parts[1], 0.0f32), pf32(parts[2], 80.0f32), pf32(parts[3], 0.0f32))
                     m.hp = pf32(parts[4], m.max_hp)
+                    if parts.len() >= 8u64 {
+                        m.prof = (std.num.parse_u64(parts[5]) ?? 0u64).to_u8()
+                        m.vlvl = (std.num.parse_u64(parts[6]) ?? 0u64).to_u8()
+                        m.vxp = (std.num.parse_i64(parts[7]) ?? 0i64).to_i32()
+                    }
                     if m.hp > 0.0f32 { g.mobs.push(m) }
                 }
             }
@@ -490,5 +509,32 @@ pub fn load_world(mut g: Game, name: str) -> bool needs { std.sys.Fs } {
         }
         ii = ii + 1u64
     }
+    // redstone cells
+    g.red = Vec.new<RedCell>()
+    let rt = read_text_opt("${dir}/redstone.txt")
+    let rlines = rt.lines()
+    let ri: u64 = 0u64
+    while ri < rlines.len() {
+        let ln = rlines[ri]
+        if ln.len() > 0u64 {
+            let parts = ln.split(" ")
+            if parts.len() >= 9u64 {
+                let rc = RedCell {
+                    x: (std.num.parse_i64(parts[0]) ?? 0i64).to_i32(),
+                    y: (std.num.parse_i64(parts[1]) ?? 0i64).to_i32(),
+                    z: (std.num.parse_i64(parts[2]) ?? 0i64).to_i32(),
+                    kind: (std.num.parse_u64(parts[3]) ?? 0u64).to_u8(),
+                    power: (std.num.parse_u64(parts[4]) ?? 0u64).to_u8(),
+                    on: (std.num.parse_u64(parts[5]) ?? 0u64) != 0u64,
+                    t: pf32(parts[6], 0.0f32),
+                    dir: (std.num.parse_u64(parts[7]) ?? 0u64).to_u8(),
+                    meta: (std.num.parse_u64(parts[8]) ?? 1u64).to_u8(),
+                }
+                g.red.push(rc)
+            }
+        }
+        ri = ri + 1u64
+    }
+    g.red_dirty = true
     true
 }

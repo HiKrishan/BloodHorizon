@@ -228,6 +228,14 @@ fn render_mob(mut g: Game, m: Mob) needs { OpenGL32 } {
     } else if m.kind == MOB_CHICKEN {
         cube_emit(-0.18f32, 0.2f32, -0.24f32, 0.18f32, 0.48f32, 0.22f32, r, gg, b, 1.0f32)
         cube_emit(-0.11f32, 0.48f32, 0.02f32, 0.11f32, 0.66f32, 0.2f32, hr, hg, hb, 1.0f32)
+    } else if m.kind == MOB_VILLAGER {
+        // robed villager: robe body, folded arms, big head with a nose
+        let lw = hw * 0.34f32
+        cube_emit(-hw * 0.62f32, 0.0f32, -hw * 0.42f32, hw * 0.62f32, h * 0.66f32, hw * 0.42f32, r, gg, b, 1.0f32)
+        cube_emit(-hw * 0.7f32, h * 0.5f32, hw * 0.3f32, hw * 0.7f32, h * 0.68f32, hw * 0.62f32, hr, hg, hb, 1.0f32)
+        let hs = h * 0.34f32
+        cube_emit(-hs * 0.52f32, h - hs, -hs * 0.5f32, hs * 0.52f32, h, hs * 0.5f32, hr, hg, hb, 1.0f32)
+        cube_emit(-hs * 0.14f32, h - hs * 0.72f32, hs * 0.5f32, hs * 0.14f32, h - hs * 0.28f32, hs * 0.82f32, hr * 0.86f32, hg * 0.78f32, hb * 0.72f32, 1.0f32)
     } else if mob_hostile(m.kind) {
         // biped: two legs, torso, head
         let lw = hw * 0.32f32
@@ -438,6 +446,7 @@ pub fn render_world(mut g: Game) needs { OpenGL32 } {
         i = i + 1u64
     }
     render_entities(mut g)
+    red_render(mut g)
     render_weather(mut g, ex, ey, ez)
     // translucent pass
     let j: u64 = 0u64
