@@ -566,41 +566,76 @@ pub fn render_world(mut g: Game) needs { OpenGL32 } {
     } else if g.w.dim == DIM_END {
         render_end_stars(ex, ey, ez, far)
     }
-    // chunks - opaque pass
+    // chunks - opaque pass (frustum cull + shared GL state)
     let maxd = far + 20.0f32
     let maxd2 = maxd * maxd
     let n = g.w.chunks.len()
+    let yr = g.yaw * 0.017453292f32
+    let pr = g.pitch * 0.017453292f32
+    let cp = std.f32.cos(pr)
+    let fwd = view_dir(g.yaw, g.pitch)
+    let rgtx = std.f32.cos(yr)
+    let rgtz = -std.f32.sin(yr)
+    let aspect = g.gfx.w.to_f32() / g.gfx.h.to_f32()
+    let halfv = fov * 0.017453292f32 * 0.5f32
+    let tanh = (std.f32.sin(halfv) / std.f32.cos(halfv)) * aspect
+    let side_cull = cp > 0.5f32
+    let cull_rad = 23.0f32
     let i: u64 = 0u64
+    gfx_chunks_begin(mut g.gfx, 0u8)
     while i < n {
         if g.w.chunks[i].dim == g.w.dim && g.w.chunks[i].mesh.count > 0i32 {
             let cdx = (g.w.chunks[i].cx * 16i32 + 8i32).to_f32() - g.px
             let cdz = (g.w.chunks[i].cz * 16i32 + 8i32).to_f32() - g.pz
             if cdx * cdx + cdz * cdz <= maxd2 {
-                OpenGL32.gl_push_matrix()
-                OpenGL32.gl_translatef((g.w.chunks[i].cx * 16i32).to_f32(), 0.0f32, (g.w.chunks[i].cz * 16i32).to_f32())
-                gfx_draw_mesh(mut g.gfx, g.w.chunks[i].mesh, 0u8)
-                OpenGL32.gl_pop_matrix()
+                let cex = (g.w.chunks[i].cx * 16i32 + 8i32).to_f32() - ex
+                let cez = (g.w.chunks[i].cz * 16i32 + 8i32).to_f32() - ez
+                let depth = cex * fwd.0 + cez * fwd.2
+                let vis = depth >= -cull_rad
+                if vis && side_cull {
+                    let lat = cex * rgtx + cez * rgtz
+                    if std.f32.abs(lat) > depth * tanh + cull_rad { vis = false }
+                }
+                if vis {
+                    OpenGL32.gl_push_matrix()
+                    OpenGL32.gl_translatef((g.w.chunks[i].cx * 16i32).to_f32(), 0.0f32, (g.w.chunks[i].cz * 16i32).to_f32())
+                    gfx_chunks_draw(g.gfx, g.w.chunks[i].mesh)
+                    OpenGL32.gl_pop_matrix()
+                }
             }
         }
         i = i + 1u64
     }
+    gfx_chunks_end(mut g.gfx, 0u8)
     render_entities(mut g)
     red_render(mut g)
     if g.w.dim == DIM_OVERWORLD { render_weather(mut g, ex, ey, ez) }
     // translucent pass
     let j: u64 = 0u64
+    gfx_chunks_begin(mut g.gfx, 1u8)
     while j < n {
         if g.w.chunks[j].dim == g.w.dim && g.w.chunks[j].trans.count > 0i32 {
             let cdx = (g.w.chunks[j].cx * 16i32 + 8i32).to_f32() - g.px
             let cdz = (g.w.chunks[j].cz * 16i32 + 8i32).to_f32() - g.pz
             if cdx * cdx + cdz * cdz <= maxd2 {
-                OpenGL32.gl_push_matrix()
-                OpenGL32.gl_translatef((g.w.chunks[j].cx * 16i32).to_f32(), 0.0f32, (g.w.chunks[j].cz * 16i32).to_f32())
-                gfx_draw_mesh(mut g.gfx, g.w.chunks[j].trans, 1u8)
-                OpenGL32.gl_pop_matrix()
+                let cex = (g.w.chunks[j].cx * 16i32 + 8i32).to_f32() - ex
+                let cez = (g.w.chunks[j].cz * 16i32 + 8i32).to_f32() - ez
+                let depth = cex * fwd.0 + cez * fwd.2
+                let vis = depth >= -cull_rad
+                if vis && side_cull {
+                    let lat = cex * rgtx + cez * rgtz
+                    if std.f32.abs(lat) > depth * tanh + cull_rad { vis = false }
+                }
+                if vis {
+                    OpenGL32.gl_push_matrix()
+                    OpenGL32.gl_translatef((g.w.chunks[j].cx * 16i32).to_f32(), 0.0f32, (g.w.chunks[j].cz * 16i32).to_f32())
+                    gfx_chunks_draw(g.gfx, g.w.chunks[j].trans)
+                    OpenGL32.gl_pop_matrix()
+                }
             }
         }
         j = j + 1u64
     }
+    gfx_chunks_end(mut g.gfx, 1u8)
     render_target(mut g)
 }

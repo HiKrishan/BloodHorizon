@@ -493,6 +493,45 @@ pub fn gfx_draw_mesh(mut g: Gfx, mesh: Mesh, pass: u8) needs { OpenGL32 } {
     }
 }
 
+/// Sets up shared GL state for a whole chunk pass so each chunk draw is just pointers + draw.
+pub fn gfx_chunks_begin(mut g: Gfx, pass: u8) needs { OpenGL32 } {
+    OpenGL32.gl_bind_texture(GL_TEXTURE_2D, g.atlas_tex)
+    if pass == 1u8 {
+        OpenGL32.gl_enable(GL_BLEND)
+        OpenGL32.gl_blend_func(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        OpenGL32.gl_depth_mask(0u8)
+        OpenGL32.gl_disable(GL_ALPHA_TEST)
+    } else {
+        OpenGL32.gl_disable(GL_BLEND)
+        OpenGL32.gl_depth_mask(1u8)
+        OpenGL32.gl_enable(GL_ALPHA_TEST)
+        OpenGL32.gl_alpha_func(GL_GREATER, 0.5f32)
+    }
+    OpenGL32.gl_enable_client_state(GL_VERTEX_ARRAY)
+    OpenGL32.gl_enable_client_state(GL_TEXTURE_COORD_ARRAY)
+    OpenGL32.gl_enable_client_state(GL_COLOR_ARRAY)
+}
+
+/// Draws one chunk mesh under state already set by gfx_chunks_begin.
+pub fn gfx_chunks_draw(g: Gfx, mesh: Mesh) needs { OpenGL32 } {
+    if mesh.count <= 0i32 { return }
+    OpenGL32.gl_vertex_pointer(3i32, GL_FLOAT, 0i32, mesh.pos.view_of())
+    OpenGL32.gl_tex_coord_pointer(2i32, GL_FLOAT, 0i32, mesh.uv.view_of())
+    OpenGL32.gl_color_pointer(4i32, GL_UNSIGNED_BYTE, 0i32, mesh.col.view_of())
+    OpenGL32.gl_draw_arrays(GL_TRIANGLES, 0i32, mesh.count)
+}
+
+pub fn gfx_chunks_end(mut g: Gfx, pass: u8) needs { OpenGL32 } {
+    OpenGL32.gl_disable_client_state(GL_COLOR_ARRAY)
+    OpenGL32.gl_disable_client_state(GL_TEXTURE_COORD_ARRAY)
+    OpenGL32.gl_disable_client_state(GL_VERTEX_ARRAY)
+    if pass == 1u8 {
+        OpenGL32.gl_disable(GL_BLEND)
+        OpenGL32.gl_depth_mask(1u8)
+        OpenGL32.gl_enable(GL_ALPHA_TEST)
+    }
+}
+
 /// Saves the current back buffer as a 24-bit BMP file. Returns true on success.
 pub fn gfx_screenshot(g: Gfx, path: str) -> bool needs { OpenGL32, std.sys.Fs } {
     let w: i32 = g.w
